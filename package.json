@@ -39,10 +39,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zhk0567/GraftLoop.git"
+    "url": "git+https://github.com/zhk0567/SelfGraft.git"
   },
   "bugs": {
-    "url": "https://github.com/zhk0567/GraftLoop/issues"
+    "url": "https://github.com/zhk0567/SelfGraft/issues"
   },
-  "homepage": "https://github.com/zhk0567/GraftLoop#readme"
+  "homepage": "https://github.com/zhk0567/SelfGraft#readme"
 }

@@ -16,9 +16,9 @@
   - GitHub：`api.github.com/search/repositories?q=selfgraft+in:name` → 0 个同名仓库
   - 对比落选者：`iterloop`（GitHub 5 个同名）、`selfloop`（13 个，最高 ★38）、`metacycle`（15 个，含 ★35 的 ML 项目）；顺序不同的 `loopgraft` 已被一个 ML 项目占用。
 
-**已填好的值（无需再改）**：`package.json` 的 `repository` / `bugs` / `homepage` 三处与 `README.md` 的克隆地址，都已指向 `https://github.com/zhk0567/GraftLoop`。
+**已填好的值（无需再改）**：`package.json` 的 `repository` / `bugs` / `homepage` 三处与 `README.md` 的克隆地址，都已指向 `https://github.com/zhk0567/SelfGraft`。
 
-> 一处不一致要留意：GitHub 仓库名是 **`GraftLoop`**，npm 包名与命令是 **`selfgraft`**。想统一的话，在仓库 Settings 里把名字改成 `selfgraft`——GitHub 会自动重定向旧地址——再把上面四处 URL 里的 `GraftLoop` 一并换成 `selfgraft` 即可（`node` 一行替换足够）。
+> 仓库名与工具名现已一致：GitHub 仓库 `SelfGraft`，命令与 npm 包 `selfgraft`。仓库是从 `GraftLoop` 改名而来，旧地址由 GitHub 自动重定向。
 
 ## 1. 上传前自检
 
@@ -43,7 +43,7 @@ cd <path-to-selfgraft>
 git init -b main
 git add -A
 git commit -m "SelfGraft 0.5.0 — self-iteration loop for a portfolio of projects"
-git remote add origin https://github.com/zhk0567/GraftLoop.git
+git remote add origin https://github.com/zhk0567/SelfGraft.git
 git push -u origin main
 ```
 
@@ -52,7 +52,7 @@ git push -u origin main
 
 ## 3. 用网页上传（不想装 git 时）
 
-1. GitHub → New repository → 名字 `GraftLoop`（已建）、Public、**不要**勾 "Add a README"。
+1. GitHub → New repository → 名字 `SelfGraft`（已建）、Public、**不要**勾 "Add a README"。
 2. 在仓库页点 "uploading an existing file"，把本目录**除 `.git/` 以外**的全部内容拖进去。
    - 拖文件夹要整个目录拖；`.github`、`.gitignore`、`.gitattributes` 这类点开头文件在资源管理器里默认隐藏，
      记得先开"显示隐藏的项目"，否则 CI 和换行规范会丢。

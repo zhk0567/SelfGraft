@@ -90,8 +90,8 @@ node bin/selfgraft.mjs decide 1 revert   # keep the record, leave the code untou
 ## Quick start (1 minute, no clone of your own code)
 
 ```bash
-git clone https://github.com/zhk0567/GraftLoop.git
-cd GraftLoop
+git clone https://github.com/zhk0567/SelfGraft.git
+cd SelfGraft
 
 node bin/selfgraft.mjs init   --root examples          # read-only scan → index.json / scan.md
 node bin/selfgraft.mjs adopt  examples/demo-site --root examples --license mit
