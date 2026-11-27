@@ -165,7 +165,7 @@
 **① 假设**：从卡池按算子抽 1 张卡，写一句可证伪的假设，绑定 gate 清单。抽不到合适的卡就换供体，不要硬凑。
 **② 变异**：建 worktree，只做这一张卡的移植 + 一个算子的微调。预算是硬的，超了当场拒。
 **③ 评价**：judge 角色跑脚本，出 `result.json` + 三张对比图（前后各一张 + 差异热区）。judge 不看代码，只跑命令。
-**④ 裁决**：人看图和数字，keep 或 revert。keep 才合并；revert 也要写轮记录（失败同样是资产）。
+**④ 裁决**：人看图和数字，keep 或 revert。keep 之后才由 `resume` 把工作树合回主树并在主树上复核（0.6.0）；revert 也要写轮记录（失败同样是资产）。
 
 ### 3.1 状态机
 
@@ -332,7 +332,7 @@ judge 不看代码是刻意的：一旦它能看代码，就会开始"为了让�
 
 ### 6.4 断点与幂等
 
-每拍结束都落盘状态。任何一步崩溃，重跑 `selfgraft resume <round>` 从断点继续，不从头开始。扫描与评价全部幂等（同一输入同一输出，产物带内容哈希）。
+每拍结束都落盘状态，扫描与评价全部幂等（同一输入同一输出，产物带内容哈希）。崩溃后从最近一次落盘的状态重跑该拍即可，不必从头开始。「从断点自动续跑」本身还没做成命令；`resume` 现在的含义是另一件事：把 accepted 轮次合回主树（§8）。
 
 ---
 
@@ -421,6 +421,8 @@ selfgraft worktree <项目> [--dir <路径>] [--round <N>] [--force] [--remove]
 selfgraft graft  --round <N> [--worktree <目录>] [--force]   # 给了 --worktree 走改造模式；否则装评价器
 selfgraft judge  --round <N> [--worktree <目录>]   # 评价这一轮 → result.json（env 错误 → 结论不可用）
 selfgraft decide <N> keep|revert|abandon [--note "…"]   # keep 要求 pass 且 conclusive
+selfgraft resume <N> [--from <工作树>] [--dry-run] [--keep-worktree]
+                                                  # 仅 accepted：合回主树 → 主树复核 → 不过整体还原
 selfgraft drop   <项目> [--reason "…"] [--force]   # 退出循环：只打标记，不删任何文件
 selfgraft card   validate <文件> | new --id <id> … | list
 selfgraft ops    list
@@ -444,7 +446,8 @@ selfgraft log    "一句话" [--kind try|dead-end|note]
 - 被评价目录 = 工作树（`SELFGRAFT_PROJECT`），评价脚本发现 = 项目主目录（工作树里没有 `.selfgraft/`）。
   这两者分开是关键：第一次跑就把主目录当成了被评价对象，量出来是主树的旧错误。
 - 非 git 项目不支持建树（本工作区一半项目没有 `.git`），也不会偷偷 `git init`。
-- `resume`（自动合并回主树）仍未做：现在 accepted 之后要人把文件拷回主树。
+- `resume`（0.6.0）把 accepted 轮次合回主树：只读工作树相对快照的改动清单（含未跟踪文件），越界路径与 `node_modules` / `.selfgraft` 一律拒绝；
+  覆盖前把主树原件备份到中央 `resumes/NNN/backup/`，合完在**主树**上重跑评价器，闸门不过就整体还原——「合并没有半成品」是这条链路的硬约束。
 
 ---
 

@@ -24,9 +24,9 @@
 
 ```powershell
 cd <path-to-selfgraft>
-node --test                                  # 期望 36/36 pass
-node bin/selfgraft.mjs version               # 期望 0.5.0
-node bin/selfgraft.mjs help                  # 14 个子命令，中文
+node --test                                  # 期望 40/40 pass
+node bin/selfgraft.mjs version               # 期望 0.6.0
+node bin/selfgraft.mjs help                  # 15 个子命令，中文
 Select-String -Path *.md,docs\*.md,lib\*.mjs,bin\*.mjs,test\*.mjs -Pattern '[A-Za-z]:\\'   # 期望无输出
 ```
 
@@ -42,7 +42,7 @@ Remove-Item -Recurse -Force examples\.selfgraft, examples\demo-site\.selfgraft
 cd <path-to-selfgraft>
 git init -b main
 git add -A
-git commit -m "SelfGraft 0.5.0 — self-iteration loop for a portfolio of projects"
+git commit -m "SelfGraft 0.6.0 — self-iteration loop for a portfolio of projects"
 git remote add origin https://github.com/zhk0567/SelfGraft.git
 git push -u origin main
 ```
@@ -56,13 +56,13 @@ git push -u origin main
 2. 在仓库页点 "uploading an existing file"，把本目录**除 `.git/` 以外**的全部内容拖进去。
    - 拖文件夹要整个目录拖；`.github`、`.gitignore`、`.gitattributes` 这类点开头文件在资源管理器里默认隐藏，
      记得先开"显示隐藏的项目"，否则 CI 和换行规范会丢。
-3. Commit message 写 `selfgraft 0.5.0`。
+3. Commit message 写 `selfgraft 0.6.0`。
 
 ## 4. 仓库设置（建议）
 
 - About 里填一句话简介 + Topics（见第 0 节）。
-- Releases → Draft a new release → tag `v0.5.0`，标题 `0.5.0 — first public release`，
-  正文直接从 `CHANGELOG.md` 的 0.5.0 段复制。
+- Releases → Draft a new release → tag `v0.6.0`，标题 `0.6.0 — resume closes the loop`，
+  正文直接从 `CHANGELOG.md` 的 0.6.0 段复制（`v0.5.0` 从未单独发过，首个 Release 就是 0.6.0）。
 - 若打算收 issue：Settings → Features 保持 Issues 开启。
 
 ## 5. 可选：发 npm
@@ -75,7 +75,7 @@ npm publish --access public
 ```
 
 发之前确认：`files` 白名单里没有 `examples/`、`test/`、`.github/`（当前确实没有），
-`version` 与 CHANGELOG 一致。发包后 `npx selfgraft version` 应输出 `0.5.0`。
+`version` 与 CHANGELOG 一致。发包后 `npx selfgraft version` 应输出 `0.6.0`。
 
 ## 6. 发布后的第一条自测（别人会这么用）
 

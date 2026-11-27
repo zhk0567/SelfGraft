@@ -1,6 +1,6 @@
 {
   "name": "selfgraft",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Self-iteration loop for a portfolio of projects: learn a mechanism, graft it, gate it, keep it, go around again.",
   "type": "module",
   "bin": {

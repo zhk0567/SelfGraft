@@ -18,7 +18,7 @@ import {
 } from '../lib/project.mjs';
 import { runAll, compareBaseline } from '../lib/eval-runner.mjs';
 import { loadCard, validateCard, loadOps } from '../lib/card.mjs';
-import { createWorktree, removeWorktree } from '../lib/worktree.mjs';
+import { createWorktree, removeWorktree, mergeWorktree, restoreBackup } from '../lib/worktree.mjs';
 import { validateSchema } from '../lib/schema.mjs';
 import {
   createRound, readRound, saveRound, listRounds, roundDir, audit,
@@ -686,6 +686,117 @@ function cmdDecide(parsed, root) {
   return 0;
 }
 
+/* ---------------------------------------------------------------- resume */
+
+/**
+ * 闭环的最后一步：把 accepted 轮次的工作树改动合回项目。
+ * 不信任旧结论：合完在项目目录上重跑评价器，闸门过不去就整体还原。
+ */
+function cmdResume(parsed, root) {
+  const n = Number(parsed.pos[0] || parsed.opts.round);
+  if (!Number.isInteger(n) || n <= 0) die('用法：selfgraft resume <轮次> [--from <工作树>] [--dry-run] [--keep-worktree]');
+  const round = readRound(root, n);
+  if (round.status !== 'accepted') {
+    die(`round ${n} 的状态是 ${round.status}；只有 accepted 的轮次可以 resume（先 decide ${n} keep）`);
+  }
+  if (round.resume) die(`round ${n} 已经 resume 过（${round.resume.at}），不重复合并`);
+
+  const { project, dir } = mustResolve(round.host, root);
+  const result = readJson(path.join(roundDir(root, n), 'result.json'));
+  if (!result) die(`round ${n} 没有 result.json，先 judge`);
+  if (result.inPlace) die(`round ${n} 是 in-place 评价：改动本来就在项目目录里，没有工作树可以合并`);
+
+  const wtRaw = parsed.opts.from || round.worktree || result.worktree;
+  if (!wtRaw) die(`round ${n} 没有记录工作树；用 --from <目录> 指定`);
+  const wt = path.resolve(String(wtRaw));
+  if (!isDir(wt)) die(`工作树不存在：${wt}`);
+
+  const dry = Boolean(parsed.flags['dry-run']);
+  const base = path.join(centralDir(root), 'resumes', String(n).padStart(3, '0'));
+  const backupDir = path.join(base, 'backup');
+
+  let merged;
+  try {
+    merged = mergeWorktree(dir, wt, { dryRun: dry, backupDir });
+  } catch (e) { die(e.message); }
+  if (!merged.applied.length && !merged.deleted.length) {
+    die(`工作树没有可合并的改动：${wt}（仍与快照一致，或者改完忘了保存）`);
+  }
+
+  console.log(`${C.bold}resume round ${n}${C.reset}  ${project.name} ← ${round.card || '-'}${C.dim}${dry ? '（dry-run，不写盘）' : ''}${C.reset}\n`);
+  const rows = [
+    ...merged.applied.map((f) => [`${C.green}写入${C.reset}`, f]),
+    ...merged.deleted.map((f) => [`${C.red}删除${C.reset}`, f]),
+    ...merged.skipped.map((f) => [`${C.dim}跳过${C.reset}`, f]),
+  ];
+  console.log(table(['动作', '文件'], rows.length ? rows : [['-', '（没有）']]));
+
+  if (dry) {
+    console.log(`\n${C.dim}dry-run 结束：没有写入任何文件。去掉 --dry-run 才是真合并。${C.reset}`);
+    return 0;
+  }
+
+  // 复核：工作树里的结论是上一轮的证据，不是这一轮的保证——在项目目录上重跑一遍闸门。
+  const view = { ...project, root: dir, target: project.target };
+  console.log(`\n${C.dim}复核：在项目目录上重跑评价器（闸门要能重复通过，才算真的合回去了）…${C.reset}`);
+  const verify = runAll(view, dir, path.join(base, 'eval'), { evalSourceDir: dir });
+  printEval(verify, compareBaseline(verify, readJson(baselinePath(dir))));
+
+  const wasPassing = new Set((result.gates || []).filter((g) => g.pass !== false).map((g) => g.name || g.evaluator));
+  const regressed = verify.gates.filter((g) => g.pass === false && wasPassing.has(g.name || g.evaluator));
+  const ok = verify.pass && verify.conclusive && regressed.length === 0;
+  if (!ok) {
+    restoreBackup(dir, backupDir, merged.manifest);
+    const why = !verify.conclusive
+      ? `${verify.envErrors} 个评价器是环境错误，结论不可用`
+      : regressed.length
+        ? `这些闸门在看守轮次里是过的、合回来之后挂了：${regressed.map((g) => g.name || g.evaluator).join(', ')}`
+        : '复核没通过';
+    die(`resume 复核失败：${why}\n  项目目录已还原到 resume 之前；备份留在 ${rel(backupDir, root)}，可以自己比对`);
+  }
+
+  const bl = {
+    schema: 1,
+    at: nowIso(),
+    round: n,
+    level: project.level,
+    metrics: verify.metrics,
+    gates: Object.fromEntries((verify.gates || []).map((g) => [g.name || g.evaluator, g.pass !== false])),
+  };
+  writeJson(baselinePath(dir), bl);
+  project.level = 'L3';
+  project.lastKeptRound = n;
+  saveProject(project);
+  upsertIndex(root, project);
+
+  round.resume = {
+    at: nowIso(),
+    from: wt,
+    backup: rel(backupDir, root),
+    applied: merged.applied,
+    deleted: merged.deleted,
+    skipped: merged.skipped,
+    verified: true,
+    metrics: verify.metrics,
+  };
+  saveRound(root, round);
+  appendLesson(root, `round ${String(n).padStart(3, '0')} · resume · ${merged.applied.length} 个文件合回 ${project.id}，复核通过`);
+
+  if (!parsed.flags['keep-worktree']) {
+    try {
+      removeWorktree(dir, wt);
+      console.log(`${C.dim}工作树已移除：${rel(wt, root)}（要留着加 --keep-worktree）${C.reset}`);
+    } catch (e) {
+      console.log(`${C.yellow}! 工作树没能自动移除（${String(e.message || e).trim().slice(0, 120)}）；手动删或加 --keep-worktree 忽略${C.reset}`);
+    }
+  }
+  auditRun(root, 'resume', { round: n, applied: merged.applied.length, deleted: merged.deleted.length, from: wt });
+
+  console.log(`\n${C.green}✓ round ${n} 已合回 ${project.id}：${merged.applied.length} 写 / ${merged.deleted.length} 删${C.reset}`);
+  console.log(`${C.dim}baseline 已按复核结果刷新；这一轮的记录、工作树与备份都在 .selfgraft/resumes/${String(n).padStart(3, '0')}/${C.reset}`);
+  return 0;
+}
+
 /* ---------------------------------------------------------------- 卡片 / 算子 */
 
 function cmdCard(parsed) {
@@ -877,6 +988,9 @@ function usage() {
                                                op.type-contract 可自动装评价器
   judge  --round <N> [--worktree <目录>]       评价这一轮，写 result.json
   decide <N> keep|revert|abandon [--note "…"]  裁决：keep 会更新 baseline 并记教训
+  resume <N> [--from <工作树>] [--dry-run] [--keep-worktree]
+                                               把 accepted 轮次的工作树改动合回项目，
+                                               合完重跑评价器复核，不过就整体还原
   card   validate <文件> | new --id <id> ... | list   机制卡片
   ops    list                                  算子库
   report                                       工作区总览（level / 轮次 / 教训）
@@ -910,6 +1024,7 @@ function main(argv) {
     case 'graft': return cmdGraft(parsed, root);
     case 'judge': return cmdJudge(parsed, root);
     case 'decide': return cmdDecide(parsed, root);
+    case 'resume': return cmdResume(parsed, root);
     case 'drop': return cmdDrop(parsed, root);
     case 'worktree': return cmdWorktree(parsed, root);
     case 'card': return cmdCard(parsed);

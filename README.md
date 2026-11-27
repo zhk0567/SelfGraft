@@ -51,9 +51,12 @@ node bin/selfgraft.mjs judge --round 1 --worktree <printed path>
 # 4. recur — a human, every time; then go around again
 node bin/selfgraft.mjs decide 1 keep     # refresh baseline, append a lesson
 node bin/selfgraft.mjs decide 1 revert   # keep the record, leave the code untouched
+
+# 5. resume — only after keep: merge the worktree back and re-run the gates on the real tree
+node bin/selfgraft.mjs resume 1          # if verification fails, the project tree is restored
 ```
 
-`decide keep` does **not** merge the worktree back for you (that is `resume`, still unimplemented). Copy the files back, then `eval <project> --save-baseline`, and the next round starts from the new baseline.
+`decide keep` records the verdict; it does not move your code. `resume` is the step that does: it copies the worktree's changes into the project, re-runs every evaluator **on the project tree** (a gate that only passes inside a worktree did not really pass), refreshes the baseline, and removes the worktree. If verification fails, the project is restored from a backup and the round stays unmerged — a merge is never half-done.
 
 ## Why the loop looks like this
 
@@ -75,9 +78,9 @@ node bin/selfgraft.mjs decide 1 revert   # keep the record, leave the code untou
 | `graft` execution | ✅ two ops install evaluators automatically; the rest need a hand-made worktree |
 | Leaving the loop (`drop`, marks only, deletes nothing) | ✅ |
 | Rollback worktrees (`worktree`, from a dirty tree, `node_modules` linked) | ✅ |
-| Automatic `resume` (merge an accepted worktree back) | ⬜ manual today, see limitations |
+| Automatic `resume` (merge an accepted worktree back) | ✅ 0.6.0 — re-verified on the project tree, restored on failure |
 
-**Maturity: 0.5.0, pre-1.0.** Four real rounds have been run on three real projects (see [docs/CASE_STUDY.md](docs/CASE_STUDY.md)); the API and file formats are still allowed to move.
+**Maturity: 0.6.0, pre-1.0.** Four real rounds have been run on three real projects (see [docs/CASE_STUDY.md](docs/CASE_STUDY.md)); the API and file formats are still allowed to move.
 
 > CLI output is currently Chinese (the author's working language). Command names, flags, file formats and JSON outputs are ASCII. A `--lang` switch is on the roadmap.
 
@@ -158,6 +161,7 @@ selfgraft worktree <project> [--dir <path>] [--round <N>] [--remove]
 selfgraft graft  --round <N> [--worktree <dir>] [--force]
 selfgraft judge  --round <N> [--worktree <dir>]       # evaluate the round → result.json
 selfgraft decide <N> keep|revert|abandon [--note "…"]
+selfgraft resume <N> [--from <dir>] [--dry-run] [--keep-worktree]  # merge an accepted round back
 selfgraft card   validate <file> | new --id <id> … | list
 selfgraft ops    list                                 # the 9 graft ops
 selfgraft report                                      # workspace overview
@@ -188,7 +192,7 @@ Evaluation artifacts (including screenshots) go to `<workspace>/.selfgraft/runs/
 
 1. `layout-collision` measures the currently visible page only — no tab clicks, no routing; rotated and clipped text is skipped (check `skippedRotated`).
 2. Worktrees require a git repository; untracked files are copied only for a whitelist of source/config extensions and only up to 5 MB each.
-3. `decide keep` does not merge the worktree back (no `resume` yet) — the loop's last step is still a hand-off.
+3. `resume` merges a worktree back only for `accepted` rounds, and only once; verification re-runs the gates, it does not byte-compare metrics (size metrics inside a worktree and on the main tree are not directly comparable).
 4. A worktree has no `.selfgraft/`, so baseline comparison is unavailable inside it; size metrics are not comparable with the main tree.
 5. Loop memory lives in the central workspace: move the project and its history is lost.
 6. `kind` is heuristic — Chinese directory names, or code pretending to be documentation, can fool it.
@@ -198,7 +202,7 @@ Evaluation artifacts (including screenshots) go to `<workspace>/.selfgraft/runs/
 
 ## Roadmap
 
-- `resume`: merge an accepted worktree back, with a checksum gate — the step that closes the loop mechanically
+- `resume --undo`: roll an already-merged round back out, using the backup `resume` keeps
 - `budgets.bytes` as a hard gate for more project kinds
 - a second ratchet receptor (move the type ratchet off the Electron app)
 - `--lang en` for CLI output

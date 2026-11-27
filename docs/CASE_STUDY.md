@@ -257,10 +257,12 @@ selfgraft log    "一句话" [--kind try|dead-end|note]
 
 ## 7. 我没做 / 故意没做
 
+> 这一节记录的是 0.5.0 时的状态（round 004 之后）。`resume` 已在 0.6.0 补上，其余几条仍是当前限制。
+
 - **没有全自动**。每轮必须人 `decide`；`DESIGN.md` §10 写明不做"AI 帮你写代码"。
 - **没给非 git 项目偷偷 `git init`**。工作区一半项目没有 `.git`，强行建仓是替用户改历史；这类项目只能 in-place 评价（会警告）。
 - **没删 release2**。它是事故产物，但也可能被你当成发布物；清理命令已给，等你点头。
-- **没有 `resume`**（自动合并回主树）。现在 accepted 之后靠人拷文件，这是链路里唯一的手工环节。
+- **没有 `resume`**（自动合并回主树）。当时 accepted 之后靠人拷文件，这是链路里唯一的手工环节——0.6.0 起由 `resume` 接管：合回、在主树上复核、不过就整体还原。
 - **没有并发保护**：两个进程同时对同一项目 `judge` 会互相覆盖 `result.json`。
 - **`layout-collision` 不点标签页**：只量当前可见页；对多标签页的页面等于只测了首屏。
 - **`typecheck` 只覆盖类型**，不覆盖运行时；预算必须有人往下调，否则棘轮只是"不许变坏"。
@@ -281,7 +283,7 @@ selfgraft log    "一句话" [--kind try|dead-end|note]
 
 - **A**：给 Echo 的 `budget.mjs` 补 `budgets.bytes` 闸门——现在体积/文件数只是指标，没有东西拦膨胀。
 - **B**：把 `t-typecheck-ratchet` 搬到第二个受体（如 `murmur` 或 `atelier`），证明卡不是"只对 Echo 有效"。
-- **C**：做 `resume`，把"accepted 之后人拷文件"自动化。
+- **C**：做 `resume`，把"accepted 之后人拷文件"自动化。（**0.6.0 已做**）
 
 ---
 

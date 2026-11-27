@@ -575,6 +575,45 @@ node bin/selfgraft.mjs worktree echo --remove --dir ...
 
 ---
 
+## 4.5 第五件：`resume`，闭环的最后一步（0.6.0）
+
+前四圈跑完，`decide keep` 之后仍要人把工作树里的文件拷回主树（round 003/004 都是我手拷的）。这一步留在人手里，
+不是设计选择，是没做完——而且它是最危险的一步：拷漏一个文件、拷进 `node_modules`、拷完忘了重跑评价器，
+任何一种都能让"已验证的改动"变成"没验证的主树"。
+
+实现拆成三块：
+
+1. `worktreeChanges(dir)`：读 `git status --porcelain -z` 得到相对快照的改动清单（含 untracked），
+   归一成 `{kind, rel, from}`；`safeRel()` 挡掉绝对路径、盘符、`..`，`MERGE_BLOCK` 挡掉 `node_modules` / `.git` / `.selfgraft`。
+2. `mergeWorktree(projectDir, wtDir, {dryRun, backupDir})`：覆盖/删除前先把主树原件备份到 `backupDir` 并记 `manifest`，
+   返回 `{applied, deleted, skipped, manifest, entries}`；`--dry-run` 到这里就停。
+3. `cmdResume`：合并后在**主树**上重跑 `runAll`，`pass && conclusive && 无回归闸门` 才写 baseline / level / `round.resume`，
+   否则 `restoreBackup` 整体还原并报错退出。
+
+**为什么复核一定要在主树上跑**：工作树里的绿只证明那棵树是绿的。D15/D16 教过一次——评价器本身会骗人；
+合并是唯一写入产品目录的操作，让闸门在真实目标上再跑一遍，是用最贵的一次检查换最险的一次写入。
+所以复核比的是闸门结论，不是指标数值（工作树与主树的 `bytes` 本来就不可比，见 §5 第 12 条）。
+
+**为什么不在 `decide keep` 里自动合并**：人的裁决和机械的合并是两种错误。裁决错了是判断问题，
+合并错了是工程问题；合成一条命令，出错时说不清该回滚哪一半。两条命令，两个审计点。
+
+### P15 测试里 `graft --worktree` 忘了先 `round new`
+
+`test/resume.test.mjs` 的第一版里，我先建工作树、改文件、直接 `graft --round 1 --worktree …`，
+结果 CLI 抛 `readRound` 的异常、exit 1。原因：`graft` 要先读到 round 才知道卡片和 donor，
+round 不存在时它没有降级路径。顺序必须是 `round new → worktree → 改 → graft → judge → decide keep`。
+这也解释了真实用法里为什么 `worktree` 命令要接受 `--round`：树是挂在轮次上的，不是挂在项目上的。
+
+### P16 「复核失败必须整体还原」这条得自己也测一遍
+
+最容易写错的不是合并，是回滚：恢复顺序、新建文件要删、被删文件要还原、备份里没有的目录不能凭空出现。
+所以第四个用例专门造了一个"合进来才失败"的项目：主树加 `guard.mjs`（读 `notes.txt`，必须含 `ok`），
+把 `notes.txt` 改成 `bad`，跑 `resume` 断言：报错含「还原」、`index.html` 仍是改前的 `one`、`round.json` 里没有 `resume`。
+写完这条，`restoreBackup` 的两个 bug（倒序还原写成顺序、新建文件没删）才暴露出来。
+
+**验收**：`node --test` 40/40（新增 4 个）；demo 项目的第 1 轮走通 `resume` 后 level 直接 L3，
+`round.json` 里有 `resume.verified: true`；二次 `resume` 被拒。
+
 ## 5. 已知局限（故意留的缺口）
 
 1. **`layout-collision` 不点标签页 / 不跑路由**。它只量当前可见的那一页；对单文件多标签页的页面，等于只测了首屏。
@@ -587,7 +626,7 @@ node bin/selfgraft.mjs worktree echo --remove --dir ...
 8. **`doctor` 默认不跑构建**（D17）。默认状态下"构建坏了"没人知道——补法是进 CI，不是塞进本地循环。
 9. **`drop` 只打标记**：`project.json` 里 `dropped: true`，`report` 的轮次表仍列出该项目的历史轮次（那是历史，不是遗漏）。
 10. **工作树只能从 git 仓库建**，且只补拷白名单扩展名 + ≤5 MB 的 untracked（大二进制过不去，需要时自己拷）。
-11. **`decide keep` 不合并回主树**：accepted 之后要人把文件拷回主树（`resume` 未实现）。
+11. **`resume` 只对 accepted 轮次有效，且每轮只能合一次**：in-place 轮次没有工作树可合；合错了要手工回滚（`resume --undo` 在 roadmap 上）。
 12. **工作树里没有 `.selfgraft/`**：baseline 对比不可用，`bytes`/`files` 这类大小指标与主树不可比（读数别当回归）。
 13. **`budgets.typeErrors: 0` 之后没有"再往下调"的空间**：棘轮到此就是零容忍硬闸门，新代码只要引入一个类型错误就会被拦；
     这是想要的严格度，但也意味着改大类型（比如升级 React 19）时必须一次性全绿，否则连 baseline 都过不去。
@@ -598,7 +637,7 @@ node bin/selfgraft.mjs worktree echo --remove --dir ...
 
 - **同一张卡的第二个受体**（最重要）：`t-typecheck-ratchet` 只在 Echo 上验证过三轮；`t-collision-harness` 只在 deep-arcade
   （废案）上验证过。卡池要成立，同一张卡至少要在两个项目上跑通——否则我们知道的只是"这张卡对 Echo 有效"。
-- **`resume`（自动合并回主树）**：现在 accepted 之后靠人拷文件，这是链路里唯一的手工环节（round 003/004 都是手拷）。
+- **`resume` 的 `--undo`**：合回去用的是备份里的清单，回滚也可以复用同一份清单——但现在只保留了备份目录，没做命令。
 - **给 `graft --worktree` 加 diff 摘要**：round 里只记"在哪个树里改的"，不记改了什么；补上才能让裁决有据可依
   （现在裁决说"修了 5 处 TS2339"只能靠 lessons.md 的文字）。
 - **给 Echo 的 `budget.mjs` 补 `budgets.bytes` 闸门**：现在 `files`/`bytes` 只是指标（`files` 在主树 1772、工作树 87，
