@@ -215,7 +215,7 @@ Evaluation artifacts (including screenshots) go to `<workspace>/.selfgraft/runs/
 ## Docs
 
 - [DESIGN.md](DESIGN.md) — the design, argued from first principles
-- [docs/DECISIONS.md](docs/DECISIONS.md) — 21 decisions with their reasons
+- [docs/DECISIONS.md](docs/DECISIONS.md) — 22 decisions with their reasons
 - [DEVELOPMENT.md](DEVELOPMENT.md) — the build log, including every dead end
 - [CHANGELOG.md](CHANGELOG.md) — versions
 - [docs/CASE_STUDY.md](docs/CASE_STUDY.md) — four real rounds, measured
