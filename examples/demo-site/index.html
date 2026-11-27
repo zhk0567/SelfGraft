@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SelfGraft demo — weekly metrics</title>
+<style>
+  :root { color-scheme: light dark; --ink: #1c1f24; --muted: #6b7280; --line: #e5e7eb; --bg: #fbfbfc; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px 20px 56px; background: var(--bg); color: var(--ink);
+         font: 15px/1.6 system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif; }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: -0.01em; }
+  p.lede { margin: 0 0 28px; color: var(--muted); }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .stat { padding: 16px; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+  .stat dt { margin: 0 0 6px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .stat dd { margin: 0; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat .delta { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; font-weight: 400; }
+  footer { margin-top: 28px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Weekly metrics</h1>
+  <p class="lede">A tiny static page used as the SelfGraft quick-start project.</p>
+
+  <dl class="stats">
+    <div class="stat">
+      <dt>Rounds</dt>
+      <dd>4<span class="delta">all accepted</span></dd>
+    </div>
+    <div class="stat">
+      <dt>Type errors</dt>
+      <dd>0<span class="delta">budget 0</span></dd>
+    </div>
+    <div class="stat">
+      <dt>Page weight</dt>
+      <dd>1.9 KB<span class="delta">budget 8 KB</span></dd>
+    </div>
+  </dl>
+
+  <footer>Static HTML, no external requests. Feel free to edit and re-run the gates.</footer>
+</main>
+</body>
+</html>

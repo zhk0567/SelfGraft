@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "selfgraft/project.schema.json",
+  "title": "SelfGraft 项目画像",
+  "type": "object",
+  "required": ["schema", "id", "name", "root", "kind", "level", "license"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "type": "integer", "const": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9\\u4e00-\\u9fa5][a-z0-9\\u4e00-\\u9fa5._-]*$" },
+    "name": { "type": "string", "minLength": 1 },
+    "root": { "type": "string", "minLength": 3 },
+    "target": { "type": "string" },
+    "kind": {
+      "type": "string",
+      "enum": ["single-file-static", "static-site", "web-vite", "electron", "node", "python", "flutter", "android", "unity", "docs-only", "media", "unknown"]
+    },
+    "stack": { "type": "array", "items": { "type": "string" } },
+    "license": {
+      "type": "string",
+      "enum": ["own", "mit", "apache-2.0", "bsd", "isc", "mpl-2.0", "lgpl", "gpl", "agpl", "unknown", "idea-only"]
+    },
+    "git": { "type": "boolean" },
+    "entry": { "type": "string" },
+    "build": { "type": ["string", "null"] },
+    "test": { "type": ["string", "null"] },
+    "evals": { "type": "array", "items": { "type": "string" } },
+    "budgets": {
+      "type": "object",
+      "properties": {
+        "bytes": { "type": "integer", "minimum": 0 },
+        "deps": { "type": "integer", "minimum": 0 },
+        "buildSeconds": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "level": { "type": "string", "enum": ["L0", "L1", "L2", "L3"] },
+    "identity": { "type": "string" },
+    "known_debt": { "type": "array", "items": { "type": "string" } },
+    "notes": { "type": "string" },
+    "createdAt": { "type": "string" },
+    "updatedAt": { "type": "string" }
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "name": "selfgraft",
+  "version": "0.5.0",
+  "description": "Self-iteration loop for a portfolio of projects: learn a mechanism, graft it, gate it, keep it, go around again.",
+  "type": "module",
+  "bin": {
+    "selfgraft": "./bin/selfgraft.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "ops",
+    "schema",
+    "templates",
+    "cards",
+    "docs",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "selfgraft": "node bin/selfgraft.mjs"
+  },
+  "keywords": [
+    "self-iteration",
+    "iteration",
+    "portfolio",
+    "mechanism-cards",
+    "code-evaluation",
+    "refactoring",
+    "devtools",
+    "workflow",
+    "cli"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhk0567/GraftLoop.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zhk0567/GraftLoop/issues"
+  },
+  "homepage": "https://github.com/zhk0567/GraftLoop#readme"
+}

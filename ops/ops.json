@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "note": "算子 = 允许被移植的机制形状。新算子要新文件；改老算子会让历史轮次失去可比性。",
+  "ops": [
+    {
+      "id": "op.regression-harness",
+      "title": "补评价脚本",
+      "layer": "评价",
+      "typicalDiff": "新增 1 个 scripts/*.mjs + 一条 npm script",
+      "risk": "低",
+      "desc": "把供体「能自动判定对错」的能力搬过来，让受体第一次拥有评价函数。这是 L1→L2 唯一可靠的路径，优先级高于任何视觉改动。"
+    },
+    {
+      "id": "op.visual-material",
+      "title": "视觉材质",
+      "layer": "表现",
+      "typicalDiff": "CSS 变量 + 2~3 个组件",
+      "risk": "中",
+      "desc": "颜色、阴影、圆角、字重、物理质感。改动局部、可回滚、可用截图对比。最容易看出效果，也最容易变成无意义的换皮。"
+    },
+    {
+      "id": "op.layout-topology",
+      "title": "布局拓扑",
+      "layer": "结构",
+      "typicalDiff": "重写一个布局函数或模板",
+      "risk": "中高",
+      "desc": "栅格、分区、留白节奏、响应式断点。收益大但 diff 大，必须有碰撞/溢出类评价兜底。"
+    },
+    {
+      "id": "op.state-boundary",
+      "title": "状态边界",
+      "layer": "架构",
+      "typicalDiff": "抽出一个 store/reducer，改 3~5 个调用点",
+      "risk": "中",
+      "desc": "把散落的隐式状态收进单一来源。供体做了、受体没做时，移植常能一次消掉一批 bug。"
+    },
+    {
+      "id": "op.persistence-swap",
+      "title": "持久化策略",
+      "layer": "数据",
+      "typicalDiff": "替换存储层 + 一次迁移",
+      "risk": "中高",
+      "desc": "localStorage→IndexedDB、文件→SQLite 等。必须带迁移与回滚，否则会丢用户数据。"
+    },
+    {
+      "id": "op.type-contract",
+      "title": "类型契约",
+      "layer": "正确性",
+      "typicalDiff": "加类型/校验，改调用点",
+      "risk": "低",
+      "desc": "供体有 schema/类型、受体全靠约定时，移植能把一类运行时错误变成编译/启动错误。"
+    },
+    {
+      "id": "op.render-strategy",
+      "title": "渲染策略",
+      "layer": "性能",
+      "typicalDiff": "改渲染循环/虚拟化/缓存",
+      "risk": "高",
+      "desc": "Canvas→DOM、全量→增量、实时→缓存。收益最高也最容易引入时序 bug，必须有帧率/耗时类评价。"
+    },
+    {
+      "id": "op.a11y-baseline",
+      "title": "可达性底线",
+      "layer": "正确性",
+      "typicalDiff": "aria/键盘/对比度，多点小改",
+      "risk": "低",
+      "desc": "键盘可达、对比度、语义标签。供应方通常已有，受体常整块缺失；适合早期轮次建立信心。"
+    },
+    {
+      "id": "op.copy-voice",
+      "title": "文案语气",
+      "layer": "表达",
+      "typicalDiff": "只改字符串",
+      "risk": "低",
+      "desc": "同一件事的说法。机器无法判断好坏，必须人看；适合当 filler 轮次，不适合当主线。"
+    }
+  ]
+}
