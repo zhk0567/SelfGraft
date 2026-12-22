@@ -2,6 +2,106 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 
+## [0.12.0] — 2026-11-29
+
+开始外部供体最小接入（用户宣布本地试点可外扩 / D29）。
+
+### 新增
+
+- **`selfgraft donor`**：`list` / `add` / `show` / `fetch` / `card`
+  - 登记 git URL 或本地 mirror；**license 必填**；`unknown` / GPL 系 → `idea-only`（禁 skeleton）
+  - 可选 `--fetch` 浅克隆到中央 `.selfgraft/donors/cache/<id>/`（文件数上限，拒绝当整库原料）
+  - `donor card` 从登记供体起草机制卡；**禁止整库拷进受体**
+- 卡片校验：GPL 系 + skeleton 直接拒绝
+
+### 验收
+
+- `node --test`：donor 许可策略 / 登记 / 抽卡 / CLI 用例通过
+- 真实路径：登记公开 MIT 供体 → 出卡 → `card validate` → 开一轮（见中央 lessons）
+
+## [0.11.0] — 2026-11-28
+
+CLI 可选英文输出；类型棘轮第三受体与体积/碰撞卡在更多本地受体上留证。
+
+### 新增
+
+- **`--lang en` / `SELFGRAFT_LANG=en`**：帮助、未知命令、以及 judge 收尾提示可英文化（`lib/i18n.mjs`）。默认仍为中文。
+
+### 修复
+
+- **`resolveProject` / `init`**：`adopt --id` 与扫描 slug 不一致时（如 `nyx-viz` vs `nyxviz`），按画像 id 解析；`init` 把 adopt 画像写回 index，并**保留浅扫描看不到的嵌套 adopt**（如 `examples/demo-site`、`murmur/app`）。
+
+### 验收
+
+- `node --test`：i18n + resolve/init overlay 用例 + 既有套件全绿。
+- 本地试点：nyx-viz 类型棘轮 keep；杂 体积/碰撞 keep；selfgraft `--lang en` 狗食。
+
+## [0.10.0] — 2026-11-28
+
+项目级评价锁：同一项目上的 `judge` / `eval` / `doctor` 互斥，避免双进程覆盖 `result.json` / baseline。
+
+### 新增
+
+- **`lib/lock.mjs`**：`.selfgraft/judge.lock`（`wx` 独占创建）；持有者 pid + cmd + at；过期且 pid 已死可抢占。
+- **`judge` / `eval` / `doctor`** 进入评价前自动加锁，结束（含失败）释放。
+
+### 验收
+
+- `node --test`：锁互斥 / 释放 / 陈旧抢占用例通过。
+- 本地试点轮次：工具狗食 + 体积卡第三受体（见中央 `lessons.md`）。
+
+## [0.9.0] — 2026-11-28
+
+体积硬闸升格为可验收能力；画像入口改为相对 `entry`，公开示例不再依赖绝对 `target`。
+
+### 新增
+
+- **`budgets.files` 硬闸**（与既有 `bytes`/`deps` 一样：写进 budgets 才拦 judge）。
+- **`adopt --size-budget`**：非静态 kind 按目录 walk 播种 `budgets.bytes`（15% 余量）。
+- **`resolveTarget(project, dir)`**：运行时优先相对 `entry`；`adopt` 不再写入绝对 `target`。
+- 机制卡 **`t-size-budget`**。
+
+### 验收
+
+- `node --test`：budget 硬失败 / files 闸 / adopt entry / resolveTarget 用例通过。
+- 本地试点：selfgraft 挂体积闸（keep）+ 故意超限（revert）；demo-site 为碰撞卡第三受体。
+
+## [0.8.0] — 2026-11-28
+
+补上 `resume` 的撤回，并让误开的 draft 可以直接放弃；碰撞评价器默认跳过 SVG 装饰字。
+
+### 新增
+
+- **`resume <N> --undo`**：按备份撤回一次成功的合回，并还原 `baselineBefore`（若当时有）。同一轮只能 undo 一次。
+- **`decide abandon` 可用于 draft/grafted**（不必先 judge）。
+- **碰撞评价器**：默认跳过 SVG 文字、`aria-hidden`、以及 `pointer-events:none` 的绝对/固定层；`SELFGRAFT_INCLUDE_SVG=1` 可打开 SVG 检测。指标增加 `skippedSvg`。
+
+### 验收
+
+- `node --test`：既有用例 + `resume --undo` + draft `abandon` 全绿。
+
+## [0.7.0] — 2026-11-28
+
+改名后的落地轮：迁移旧状态、补齐卡片、让改造轮次留下 diff 摘要，并让卡片能声明要装哪几个评价器。
+
+### 新增
+
+- **`selfgraft migrate [--force] [--plan]`**：把工作区中央与项目侧的 `.selfloop` 迁到 `.selfgraft`，并改写评价脚本里的 `SELFLOOP_*` / `.selfloop` 字面量。Windows 上 `rename` 遇 `EPERM` 时退化为复制后删除。两边都在时 `--force` 合并且**不覆盖**已有文件。
+- **`graft --worktree` / `judge --worktree` 记录 diff 摘要**：写入 `round.graft.diff`（kind/rel），裁决时有据可依。
+- **卡片可选 `install: ["suite.mjs", …]`**：覆盖算子默认的 AUTOGRAFT 模板表；用于「同一 `op.regression-harness` 要装 suite 而不是 layout-collision」这类情况。
+- **补全通用机制卡**：`t-collision-harness`、`t-typecheck-ratchet`（去本机路径）；新增 `t-suite-gate`。
+- 工作树跳过/合并拦截同时认 `.selfloop` 与 `.selfgraft`。
+
+### 边界（有意保留）
+
+- 轮次 / 教训 / 裁决 / runs 只写在**工作区中央** `.selfgraft/`，不进工具源码包。
+- 卡片 `verifiedIn` 只记项目 id，不绑本机绝对路径。
+
+### 验收
+
+- `node --test`：既有用例 + migrate 3 例全绿。
+- `card validate`：三张卡均合法。
+
 ## [0.6.0] — 2026-11-28
 
 闭环的最后一步：`resume`。`decide keep` 之前只写裁决、不动代码，accept 之后还得人把文件拷回主树——链路里唯一的手工环节。

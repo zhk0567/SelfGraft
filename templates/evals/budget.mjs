@@ -63,15 +63,26 @@ const gates = [];
 if (typeof budgets.bytes === 'number') {
   gates.push({ name: 'budget.bytes', pass: size <= budgets.bytes, detail: `${size} / ${budgets.bytes} B` });
 }
+if (typeof budgets.files === 'number') {
+  gates.push({ name: 'budget.files', pass: files <= budgets.files, detail: `${files} / ${budgets.files}` });
+}
 if (typeof budgets.deps === 'number') {
   gates.push({ name: 'budget.deps', pass: deps <= budgets.deps, detail: `${deps} / ${budgets.deps}` });
 }
 
+const pass = gates.every((g) => g.pass);
 fs.writeFileSync(out, JSON.stringify({
   evaluator: 'budget',
   metrics: { bytes: size, deps, files },
   gates,
   artifacts: [],
+  notes: gates.length
+    ? ['budgets 里出现的字段才是硬闸；没写的字段只进 metrics，不拦 judge。']
+    : ['未配置 budgets.bytes / files / deps：本评价器只记账，不设硬闸。'],
 }, null, 2));
 
-process.exit(gates.every((g) => g.pass) ? 0 : 1);
+if (!pass) {
+  const failed = gates.filter((g) => !g.pass).map((g) => `${g.name}: ${g.detail}`).join('; ');
+  console.error(`budget fail — ${failed}`);
+}
+process.exit(pass ? 0 : 1);

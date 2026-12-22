@@ -12,6 +12,7 @@
  *   SELFGRAFT_OVERLAP   重叠阈值（占较小矩形面积），默认 0.3
  *   SELFGRAFT_PLAYWRIGHT playwright-core 的绝对目录（可选）
  *   SELFGRAFT_CHROME    Chrome 可执行文件（可选）
+ *   SELFGRAFT_INCLUDE_SVG 设为 1 时连 SVG 文字一并检测（默认跳过 text/textPath）
  *
  * exit: 0 pass / 1 fail / 2 环境错误（没 playwright / 没 Chrome / 没入口）
  */
@@ -98,10 +99,14 @@ function measure(overlapThreshold) {
     return deg;
   }
 
+  // SVG 文字（尤其 textPath）常把多语/比例刻意叠在同一弧上；默认跳过，除非显式打开。
+  const includeSvg = String(window.__SELFGRAFT_INCLUDE_SVG || '') === '1';
+
   const rects = [];
   let selfPairs = 0;
   let skippedRotated = 0;
   let skippedClipped = 0;
+  let skippedSvg = 0;
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode())) {
@@ -109,8 +114,15 @@ function measure(overlapThreshold) {
     if (!text || !text.trim()) continue;
     const p = node.parentElement;
     if (p && /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TITLE)$/.test(p.tagName)) continue;
+    if (!includeSvg && p && p.closest && p.closest('svg')) { skippedSvg += 1; continue; }
+    // 装饰层：aria-hidden 或纯展示叠字（pointer-events:none 的绝对/固定定位）
+    if (p && p.closest && p.closest('[aria-hidden="true"]')) { skippedClipped += 1; continue; }
     const cs = p ? getComputedStyle(p) : null;
     if (cs && (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0)) continue;
+    if (cs && cs.pointerEvents === 'none' && (cs.position === 'absolute' || cs.position === 'fixed')) {
+      skippedClipped += 1;
+      continue;
+    }
     if (p && Math.abs(rotationOf(p)) > 0.5) { skippedRotated += 1; continue; }
     const range = document.createRange();
     range.selectNodeContents(node);
@@ -148,6 +160,7 @@ function measure(overlapThreshold) {
     selfPairs,
     skippedRotated,
     skippedClipped,
+    skippedSvg,
     samples,
     textRects: rects.length,
     scrollWidth: de.scrollWidth,
@@ -168,6 +181,7 @@ try {
     const errs = [];
     page.on('pageerror', (e) => errs.push(String(e.message || e).slice(0, 300)));
     try {
+      await page.addInitScript((flag) => { window.__SELFGRAFT_INCLUDE_SVG = flag; }, process.env.SELFGRAFT_INCLUDE_SVG || '');
       await page.goto(url, { waitUntil: 'load', timeout: 45000 });
       await page.evaluate(() => (document.fonts ? document.fonts.ready.then(() => true) : true));
       const m = await page.evaluate(measure, minOverlap);
@@ -201,6 +215,7 @@ const metrics = {
   selfPairs: results.reduce((n, r) => n + (r.selfPairs || 0), 0),
   skippedRotated: results.reduce((n, r) => n + (r.skippedRotated || 0), 0),
   skippedClipped: results.reduce((n, r) => n + (r.skippedClipped || 0), 0),
+  skippedSvg: results.reduce((n, r) => n + (r.skippedSvg || 0), 0),
   pageErrors: pageErrors.length,
   textRects: results.reduce((n, r) => n + (r.textRects || 0), 0),
   widthsChecked: results.length,
@@ -216,6 +231,8 @@ fs.writeFileSync(out, JSON.stringify({
   notes: [
     'text-collision 是启发式：只统计不同文本、重叠面积 > min(矩形) 的阈值；同一串字的父子重复单独记为 selfPairs。',
     '矩形先按祖先的 overflow 裁剪，旋转/斜切过的文字整体跳过（skippedRotated / skippedClipped），避免跑马灯、省略号、贴纸式旋转元素造成假阳性。',
+    '默认跳过 SVG 内文字（skippedSvg）；装饰弧字/textPath 多语叠层不算布局回归。要测 SVG 时设 SELFGRAFT_INCLUDE_SVG=1。',
+    'aria-hidden 与 pointer-events:none 的绝对/固定层也跳过。',
     '单页评价：不会点击标签页/路由，动态内容需要后续扩展 SELFGRAFT_ROUTES。',
   ],
 }, null, 2));

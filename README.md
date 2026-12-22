@@ -202,12 +202,19 @@ Evaluation artifacts (including screenshots) go to `<workspace>/.selfgraft/runs/
 
 ## Roadmap
 
-- `resume --undo`: roll an already-merged round back out, using the backup `resume` keeps
-- `budgets.bytes` as a hard gate for more project kinds
-- a second ratchet receptor (move the type ratchet off the Electron app)
-- `--lang en` for CLI output
-- a lock file so two rounds cannot judge the same project at once
+**Endgame:** market-quality works as donors → portable mechanism cards → learn → graft → gate → human verdict. **Local pilot closed (user decision 2026-11-29 / D29):** architecture + multi-host cards + migrate/resume/undo are in place; the local portfolio remains a regression field, not the product boundary. Not a WikiVectors-style knowledge-base API. No `--auto`. Decisions: [D25](docs/DECISIONS.md) (local vs market), [D29](docs/DECISIONS.md) (start external expansion).
 
+**Now shipping (0.12.0 MVP):**
+
+- `selfgraft donor add|list|show|fetch|card` — register git URL or local mirror under central `.selfgraft/donors/`; license required; `unknown`/GPL → `idea-only` (no skeleton); shallow cache optional; **cards only, never whole-repo copy into recipients**
+
+Next:
+
+- more public MIT/Apache donors; accumulate `verifiedIn` on local hosts
+- curated case library / release-package registration (still cards-only)
+- public examples never bind private absolute paths
+
+Done recently: size hard gates, project judge lock, `--lang en`, adopt-id/`init` overlay, multi-host card evidence.
 ## Case study
 
 [docs/CASE_STUDY.md](docs/CASE_STUDY.md) records the first four turns of the loop with real numbers: a collision harness that produced 18 false positives before it was fixed, a type ratchet that went 12 → 6 → 0 pre-existing errors, the two rounds of false "rollback" that led to the worktree design, and the 383 MB build accident that made build a non-default gate. Every round left a baseline and a lesson behind; round 4 ran on what round 3 taught.
@@ -215,7 +222,7 @@ Evaluation artifacts (including screenshots) go to `<workspace>/.selfgraft/runs/
 ## Docs
 
 - [DESIGN.md](DESIGN.md) — the design, argued from first principles
-- [docs/DECISIONS.md](docs/DECISIONS.md) — 22 decisions with their reasons
+- [docs/DECISIONS.md](docs/DECISIONS.md) — decisions with their reasons (incl. D25 local pilot vs market donors)
 - [DEVELOPMENT.md](DEVELOPMENT.md) — the build log, including every dead end
 - [CHANGELOG.md](CHANGELOG.md) — versions
 - [docs/CASE_STUDY.md](docs/CASE_STUDY.md) — four real rounds, measured
@@ -240,8 +247,9 @@ Do **not** rewrite the tool's source with PowerShell's `Get-Content -Raw` / `Set
 
 项目分 L0–L3，L3 有基线；只有 L2+（至少有一个能跑的闸门）才允许进循环：**量不出来的项目只能重写，不能迭代。** 没有 `--auto`，取舍永远在人手里。
 
-四轮真实记录（含 18 处假阳性、类型棘轮 12→6→0、383 MB 构建事故）见 [docs/CASE_STUDY.md](docs/CASE_STUDY.md)。
+**终局供体**是市面优秀作品（抽机制卡）。**本地试点已于 2026-11-29 由用户宣布可外扩**（D29）；现用 `donor` 命令登记外部供体。路线图见 [DEVELOPMENT.md §6](DEVELOPMENT.md)，决策见 [D25](docs/DECISIONS.md) / [D29](docs/DECISIONS.md)。
 
+四轮真实记录（含 18 处假阳性、类型棘轮 12→6→0、383 MB 构建事故）见 [docs/CASE_STUDY.md](docs/CASE_STUDY.md)。
 当前命令行输出为中文，命令、参数、文件格式与 JSON 为 ASCII。
 
 ## License

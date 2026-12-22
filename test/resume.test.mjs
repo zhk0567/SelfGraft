@@ -114,6 +114,34 @@ test('resume 拒绝未裁决的轮次', () => {
   assert.match(r.out, /accepted/);
 });
 
+test('resume --undo：撤回合回并还原 baselineBefore', () => {
+  const { root, dir } = fixture();
+  acceptedRound(root, dir, 'undo-me');
+
+  const before = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
+  assert.match(before, /one/);
+
+  const r = cli(root, 'resume', '1', '--keep-worktree');
+  assert.equal(r.code, 0, r.out);
+  assert.match(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), /undo-me/);
+
+  const dry = cli(root, 'resume', '1', '--undo', '--dry-run');
+  assert.equal(dry.code, 0, dry.out);
+  assert.match(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), /undo-me/, 'dry-run 不该撤回');
+
+  const u = cli(root, 'resume', '1', '--undo');
+  assert.equal(u.code, 0, u.out);
+  assert.match(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), /one/, 'undo 后应回到合回前');
+
+  const round = JSON.parse(fs.readFileSync(path.join(root, '.selfgraft', 'rounds', '001', 'round.json'), 'utf8'));
+  assert.ok(round.resume?.undone?.at, '应记下 undone');
+  assert.equal(round.resume.verified, false);
+
+  const again = cli(root, 'resume', '1', '--undo');
+  assert.notEqual(again.code, 0);
+  assert.match(again.out, /undo 过/);
+});
+
 test('resume 复核失败时整体还原项目目录', () => {
   const { root, dir } = fixture();
   acceptedRound(root, dir, 'five');

@@ -9,21 +9,29 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_ROOT, centralDir, ensureDir, exists, isDir, readJson, writeJson, readText,
-  writeText, nowIso, stamp, appendJsonl, fmtBytes, run, listFiles,
+  writeText, nowIso, stamp, appendJsonl, fmtBytes, run, listFiles, dirSize,
 } from '../lib/util.mjs';
 import { scanRoot, scanProject } from '../lib/scan.mjs';
 import {
   resolveProject, saveProject, newProjectFromScan, projectFile, sl,
-  baselinePath, evalsDir, listAdopted,
+  baselinePath, evalsDir, listAdopted, resolveTarget,
 } from '../lib/project.mjs';
 import { runAll, compareBaseline } from '../lib/eval-runner.mjs';
 import { loadCard, validateCard, loadOps } from '../lib/card.mjs';
-import { createWorktree, removeWorktree, mergeWorktree, restoreBackup } from '../lib/worktree.mjs';
+import { createWorktree, removeWorktree, mergeWorktree, restoreBackup, worktreeChanges } from '../lib/worktree.mjs';
 import { validateSchema } from '../lib/schema.mjs';
 import {
   createRound, readRound, saveRound, listRounds, roundDir, audit,
   appendLesson, appendDecision,
 } from '../lib/round.mjs';
+import { migrateWorkspace, planMigrate } from '../lib/migrate.mjs';
+import { withProjectLock } from '../lib/lock.mjs';
+import { resolveLang, t, usageText } from '../lib/i18n.mjs';
+import {
+  registerDonor, loadDonorRegistry, findDonor, saveDonorRegistry,
+  draftCardFromDonor, renderCardMarkdown, resolveDonorPath, shallowFetchDonor,
+  donorRegistryPath,
+} from '../lib/donor.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOME = path.resolve(HERE, '..');
@@ -127,7 +135,52 @@ function upsertIndex(root, project) {
 
 function cmdInit(parsed, root) {
   const t0 = Date.now();
+  const prev = readJson(path.join(centralDir(root), 'index.json'));
   const idx = scanRoot(root);
+  // adopt 后的画像优先：不要让扫描 slug 覆盖 --id（如 NyxViz → nyxviz vs nyx-viz）
+  for (const entry of idx.projects || []) {
+    const pf = projectFile(entry.root);
+    if (!exists(pf)) continue;
+    const adopted = readJson(pf);
+    if (!adopted || adopted.dropped) continue;
+    entry.id = adopted.id || entry.id;
+    entry.name = adopted.name || entry.name;
+    entry.level = adopted.level || entry.level;
+    entry.license = adopted.license || entry.license;
+    entry.kind = adopted.kind || entry.kind;
+    entry.evals = adopted.evals || entry.evals;
+    entry.budgets = adopted.budgets || entry.budgets;
+    entry.identity = adopted.identity || entry.identity;
+    entry.entry = adopted.entry || entry.entry;
+    entry.adopted = true;
+  }
+  // 浅扫描看不到的嵌套 adopt（如 examples/demo-site、murmur/app）要从旧 index 保留
+  const seen = new Set((idx.projects || []).map((p) => path.resolve(p.root)));
+  for (const old of prev?.projects || []) {
+    if (!old?.root) continue;
+    const abs = path.resolve(old.root);
+    if (seen.has(abs)) continue;
+    if (!exists(projectFile(old.root))) continue;
+    const adopted = readJson(projectFile(old.root));
+    if (!adopted || adopted.dropped) continue;
+    idx.projects.push({
+      ...old,
+      id: adopted.id || old.id,
+      name: adopted.name || old.name,
+      level: adopted.level || old.level,
+      license: adopted.license || old.license,
+      kind: adopted.kind || old.kind,
+      evals: adopted.evals || old.evals,
+      budgets: adopted.budgets || old.budgets,
+      identity: adopted.identity || old.identity,
+      entry: adopted.entry || old.entry,
+      adopted: true,
+      root: adopted.root || old.root,
+    });
+    seen.add(abs);
+  }
+  idx.count = idx.projects.length;
+  idx.generatedAt = nowIso();
   writeJson(path.join(centralDir(root), 'index.json'), idx);
 
   const rows = idx.projects.map((p) => [
@@ -203,26 +256,40 @@ function cmdAdopt(parsed, root) {
   const errs = validateSchema(projectSchema(), project);
   if (errs.length) die(`推导出的项目画像不合法：\n  ${errs.join('\n  ')}`);
 
-  // 多入口目录必须点名，否则评价会量错页面
+  // 多入口目录必须点名，否则评价会量错页面。画像只存相对 entry（可移植），运行时再 resolve。
   if (parsed.opts.target) {
     const t = path.resolve(dir, parsed.opts.target);
     if (!exists(t)) die(`--target 指向的文件不存在：${t}`);
-    project.target = t;
-    project.entry = path.relative(dir, t);
+    project.entry = path.relative(dir, t).replace(/\\/g, '/');
+    delete project.target;
   } else if (project.kind === 'static-site' && (scan.htmlCandidates || []).length > 1) {
     const best = scan.htmlCandidates
       .map((n) => ({ n, size: fs.statSync(path.join(dir, n)).size }))
       .sort((a, b) => b.size - a.size)[0];
-    project.target = path.join(dir, best.n);
     project.entry = best.n;
+    delete project.target;
     console.log(`${C.yellow}! 目录里有 ${scan.htmlCandidates.length} 个入口，默认取最大的 ${best.n}；要换用 --target <文件>${C.reset}`);
+  } else if (project.entry || project.target) {
+    // scan 可能给了绝对 target：折成 entry，丢掉绝对路径
+    if (project.target && path.isAbsolute(project.target)) {
+      project.entry = path.relative(dir, project.target).replace(/\\/g, '/') || project.entry;
+      delete project.target;
+    }
   }
 
   const pf = projectFile(dir);
   if (exists(pf) && !parsed.flags.force) die(`已经 adopt 过了（${pf}）；要重建加 --force`);
+  const resolvedEntry = resolveTarget(project, dir);
   if (project.kind === 'single-file-static' || project.kind === 'static-site') {
-    const bytes = project.target && exists(project.target) ? fs.statSync(project.target).size : 0;
+    const bytes = resolvedEntry && exists(resolvedEntry) ? fs.statSync(resolvedEntry).size : 0;
     project.budgets = { bytes: Math.max(8 * 1024, Math.ceil((bytes * 1.15) / 1024) * 1024), deps: 0 };
+  } else if (parsed.flags['size-budget']) {
+    // 非静态：按目录 walk（跳过 node_modules 等）量体积，写入硬闸，15% 余量
+    const bytes = dirSize(dir);
+    project.budgets = {
+      ...(project.budgets || {}),
+      bytes: Math.max(64 * 1024, Math.ceil((bytes * 1.15) / 1024) * 1024),
+    };
   }
 
   ensureDir(sl(dir));
@@ -328,75 +395,86 @@ function printEval(result, cmp) {
 function cmdEval(parsed, root) {
   const ref = parsed.pos[0] || parsed.opts.project;
   const { project, dir } = mustResolve(ref, root);
-  const outDir = path.join(centralDir(root), 'runs', project.id, stamp());
-  const view = { ...project, root: dir };
-  const result = runAll(view, dir, outDir);
-  writeJson(path.join(outDir, 'result.json'), result);
+  try {
+    return withProjectLock(dir, () => {
+      const outDir = path.join(centralDir(root), 'runs', project.id, stamp());
+      const view = { ...project, root: dir };
+      const result = runAll(view, dir, outDir);
+      writeJson(path.join(outDir, 'result.json'), result);
 
-  const baseline = readJson(baselinePath(dir));
-  const cmp = compareBaseline(result, baseline);
+      const baseline = readJson(baselinePath(dir));
+      const cmp = compareBaseline(result, baseline);
 
-  if (parsed.flags['save-baseline']) {
-    const bl = {
-      schema: 1, at: result.at, round: baseline?.round ?? 0, level: project.level,
-      metrics: result.metrics,
-      gates: Object.fromEntries(result.gates.map((g) => [g.name || g.evaluator, g.pass !== false])),
-    };
-    writeJson(baselinePath(dir), bl);
-    console.log(`${C.green}✓ baseline 已更新${C.reset} → ${rel(baselinePath(dir), dir)}`);
+      if (parsed.flags['save-baseline']) {
+        const bl = {
+          schema: 1, at: result.at, round: baseline?.round ?? 0, level: project.level,
+          metrics: result.metrics,
+          gates: Object.fromEntries(result.gates.map((g) => [g.name || g.evaluator, g.pass !== false])),
+        };
+        writeJson(baselinePath(dir), bl);
+        console.log(`${C.green}✓ baseline 已更新${C.reset} → ${rel(baselinePath(dir), dir)}`);
+      }
+
+      if (parsed.flags.json) console.log(JSON.stringify(result, null, 2));
+      else {
+        console.log(`${C.bold}${project.name}${C.reset} ${C.dim}(${project.id}, level ${project.level})${C.reset}`);
+        console.log(`${C.dim}结果目录 ${rel(outDir, root)}${C.reset}\n`);
+        printEval(result, cmp);
+        console.log('');
+        if (result.pass) console.log(`${C.green}✓ 全部通过${C.reset}`);
+        else if (result.envErrors && result.envErrors === result.evaluatorCount) console.log(`${C.yellow}⚠ 全是环境错误，项目质量未知${C.reset}`);
+        else console.log(`${C.red}✗ 未通过${C.reset}`);
+      }
+      auditRun(root, 'eval', { id: project.id, pass: result.pass, envErrors: result.envErrors, out: rel(outDir, root) });
+      if (result.evaluatorCount === 0) return 0;
+      if (result.envErrors === result.evaluatorCount) return 2;
+      return result.pass ? 0 : 1;
+    }, { cmd: 'eval' });
+  } catch (e) {
+    die(e.message);
   }
-
-  if (parsed.flags.json) console.log(JSON.stringify(result, null, 2));
-  else {
-    console.log(`${C.bold}${project.name}${C.reset} ${C.dim}(${project.id}, level ${project.level})${C.reset}`);
-    console.log(`${C.dim}结果目录 ${rel(outDir, root)}${C.reset}\n`);
-    printEval(result, cmp);
-    console.log('');
-    if (result.pass) console.log(`${C.green}✓ 全部通过${C.reset}`);
-    else if (result.envErrors && result.envErrors === result.evaluatorCount) console.log(`${C.yellow}⚠ 全是环境错误，项目质量未知${C.reset}`);
-    else console.log(`${C.red}✗ 未通过${C.reset}`);
-  }
-  auditRun(root, 'eval', { id: project.id, pass: result.pass, envErrors: result.envErrors, out: rel(outDir, root) });
-  if (result.evaluatorCount === 0) return 0;
-  if (result.envErrors === result.evaluatorCount) return 2;
-  return result.pass ? 0 : 1;
 }
 
 function cmdDoctor(parsed, root) {
   const ref = parsed.pos[0] || parsed.opts.project;
   const { project, dir } = mustResolve(ref, root);
+  try {
+    return withProjectLock(dir, () => {
+      let build = null;
+      if (project.build && parsed.flags['with-build'] && !parsed.flags['skip-build']) {
+        process.stdout.write(`${C.dim}build: ${project.build} … ${C.reset} `);
+        const r = run(project.build, { cwd: dir, timeout: 600000 });
+        build = { cmd: project.build, code: r.code, ms: r.ms, timedOut: r.timedOut, tail: (r.stderr || r.stdout).trim().split(/\r?\n/).slice(-6).join('\n') };
+        console.log(r.code === 0 ? `${C.green}ok${C.reset} ${r.ms} ms` : `${C.red}失败 (${r.code})${C.reset}${r.timedOut ? ' 超时' : ''}`);
+        if (build.tail) console.log(`${C.dim}${build.tail}${C.reset}`);
+      } else if (project.build) {
+        // 构建会写产物，有的还起 watch 进程不退（electron 插件典型）——默认不跑，要看构建健康请显式 --with-build
+        console.log(`${C.dim}build 跳过（${project.build} 会写产物；要跑加 --with-build）${C.reset}`);
+      }
 
-  let build = null;
-  if (project.build && parsed.flags['with-build'] && !parsed.flags['skip-build']) {
-    process.stdout.write(`${C.dim}build: ${project.build} … ${C.reset} `);
-    const r = run(project.build, { cwd: dir, timeout: 600000 });
-    build = { cmd: project.build, code: r.code, ms: r.ms, timedOut: r.timedOut, tail: (r.stderr || r.stdout).trim().split(/\r?\n/).slice(-6).join('\n') };
-    console.log(r.code === 0 ? `${C.green}ok${C.reset} ${r.ms} ms` : `${C.red}失败 (${r.code})${C.reset}${r.timedOut ? ' 超时' : ''}`);
-    if (build.tail) console.log(`${C.dim}${build.tail}${C.reset}`);
-  } else if (project.build) {
-    // 构建会写产物，有的还起 watch 进程不退（electron 插件典型）——默认不跑，要看构建健康请显式 --with-build
-    console.log(`${C.dim}build 跳过（${project.build} 会写产物；要跑加 --with-build）${C.reset}`);
+      const outDir = path.join(centralDir(root), 'runs', project.id, `doctor-${stamp()}`);
+      const result = runAll({ ...project, root: dir }, dir, outDir);
+      const level = computeLevel(project, { build, result }, dir);
+      const before = project.level;
+      project.level = level;
+      project.levelReason = result.evaluatorCount === 0
+        ? '无可运行的评价脚本'
+        : result.pass ? '评价全通过' : '评价存在失败项';
+      saveProject(project);
+      upsertIndex(root, project);
+
+      const report = { schema: 1, at: nowIso(), id: project.id, level, levelBefore: before, build, result };
+      writeJson(sl(dir, 'doctor.json'), report);
+
+      console.log(`\n${C.bold}doctor ${project.name}${C.reset}: level ${before} → ${C.green}${level}${C.reset}  ${C.dim}(${project.levelReason})${C.reset}`);
+      printEval(result, compareBaseline(result, readJson(baselinePath(dir))));
+      console.log(`\n${C.dim}报告 ${rel(sl(dir, 'doctor.json'), dir)}；运行产物 ${rel(outDir, root)}${C.reset}`);
+      auditRun(root, 'doctor', { id: project.id, level, before });
+      return result.evaluatorCount === 0 ? 0 : (result.pass ? 0 : 1);
+    }, { cmd: 'doctor' });
+  } catch (e) {
+    die(e.message);
   }
-
-  const outDir = path.join(centralDir(root), 'runs', project.id, `doctor-${stamp()}`);
-  const result = runAll({ ...project, root: dir }, dir, outDir);
-  const level = computeLevel(project, { build, result }, dir);
-  const before = project.level;
-  project.level = level;
-  project.levelReason = result.evaluatorCount === 0
-    ? '无可运行的评价脚本'
-    : result.pass ? '评价全通过' : '评价存在失败项';
-  saveProject(project);
-  upsertIndex(root, project);
-
-  const report = { schema: 1, at: nowIso(), id: project.id, level, levelBefore: before, build, result };
-  writeJson(sl(dir, 'doctor.json'), report);
-
-  console.log(`\n${C.bold}doctor ${project.name}${C.reset}: level ${before} → ${C.green}${level}${C.reset}  ${C.dim}(${project.levelReason})${C.reset}`);
-  printEval(result, compareBaseline(result, readJson(baselinePath(dir))));
-  console.log(`\n${C.dim}报告 ${rel(sl(dir, 'doctor.json'), dir)}；运行产物 ${rel(outDir, root)}${C.reset}`);
-  auditRun(root, 'doctor', { id: project.id, level, before });
-  return result.evaluatorCount === 0 ? 0 : (result.pass ? 0 : 1);
 }
 
 /* ---------------------------------------------------------------- 轮次 */
@@ -483,11 +561,18 @@ function cmdGraft(parsed, root) {
 
   const { project, dir } = mustResolve(round.host, root);
   let op = parsed.opts.op || round.op || null;
-  if (!op && round.card) {
+  let cardMeta = null;
+  if (round.card) {
     const f = path.join(HOME, 'cards', `${round.card}.md`);
-    if (exists(f)) op = loadCard(f).card.op || null;
+    if (exists(f)) {
+      cardMeta = loadCard(f).card;
+      if (!op) op = cardMeta.op || null;
+    }
   }
-  const plan = AUTOGRAFT[op];
+  // 卡片可声明 install: ["suite.mjs"]；否则回落到算子默认模板表
+  const plan = Array.isArray(cardMeta?.install) && cardMeta.install.length
+    ? cardMeta.install
+    : AUTOGRAFT[op];
 
   // 给了 --worktree 就是在宣告「这一轮要动产品代码」：改造模式优先于装评价器。
   // 否则像 round 003 这种「同一个 op 第二次施加、评价器已装好」的轮次会被误判成重复安装。
@@ -495,13 +580,35 @@ function cmdGraft(parsed, root) {
 
   if (wt) {
     if (!isDir(wt)) die(`工作树不存在：${wt}`);
+    let diff = [];
+    try {
+      diff = worktreeChanges(wt).map((e) => ({
+        kind: e.kind, rel: e.rel, from: e.from || undefined,
+      }));
+    } catch (e) {
+      console.log(`${C.yellow}! 读不到工作树 diff：${e.message}${C.reset}`);
+    }
     round.status = 'grafted';
     round.worktree = wt;
-    round.graft = { at: nowIso(), op, mode: 'worktree', worktree: wt, files: [] };
+    round.graft = {
+      at: nowIso(),
+      op,
+      mode: 'worktree',
+      worktree: wt,
+      files: diff.map((d) => d.rel),
+      diff,
+      diffCount: diff.length,
+    };
     saveRound(root, round);
     console.log(`${C.green}✓ round ${n} → grafted${C.reset}（工作树 ${rel(wt, root)}）`);
-    console.log(`${C.dim}改造完成后：selfgraft judge --round ${n} --worktree ${rel(wt, root)}${C.reset}`);
-    auditRun(root, 'graft', { round: n, op, mode: 'worktree' });
+    if (diff.length) {
+      console.log(table(['改动', '路径'], diff.slice(0, 40).map((d) => [d.kind, d.rel])));
+      if (diff.length > 40) console.log(`  ${C.dim}… 另有 ${diff.length - 40} 条${C.reset}`);
+    } else {
+      console.log(`${C.dim}工作树相对快照暂无改动（先改再 graft，或 judge 时会再采一次）${C.reset}`);
+    }
+    console.log(`${C.dim}下一步：selfgraft judge --round ${n} --worktree ${rel(wt, root)}${C.reset}`);
+    auditRun(root, 'graft', { round: n, op, mode: 'worktree', diffCount: diff.length });
     return 0;
   }
 
@@ -566,60 +673,119 @@ function cmdJudge(parsed, root) {
   const worktree = parsed.opts.worktree ? path.resolve(parsed.opts.worktree) : null;
   if (worktree && !isDir(worktree)) die(`工作树不存在：${worktree}`);
   if (!worktree) {
-    console.log(`${C.yellow}! 没有 --worktree：在项目原目录上评价（无回滚，diff 也没法单独收集）。正式轮次应该用工作树。${C.reset}`);
+    console.log(`${C.yellow}${t('judgeNoWorktree')}${C.reset}`);
   }
 
-  const view = {
-    ...project,
-    root: worktree || dir,
-    target: worktree && project.entry ? path.join(worktree, project.entry) : project.target,
-  };
-  const outDir = path.join(roundDir(root, n), 'eval');
-  // SELFGRAFT_PROJECT 必须跟着工作树走：否则评价器量的是主目录（未改造），
-  // 工作树里改得再对也判不过——P12。但评价脚本仍从项目主目录发现（工作树里没有 .selfgraft）。
-  const result = runAll(view, worktree || dir, outDir, { evalSourceDir: dir });
-  const cmp = compareBaseline(result, readJson(baselinePath(dir)));
+  try {
+    return withProjectLock(dir, () => {
+      const view = {
+        ...project,
+        root: worktree || dir,
+        target: resolveTarget(project, worktree || dir),
+      };
+      const outDir = path.join(roundDir(root, n), 'eval');
+      // SELFGRAFT_PROJECT 必须跟着工作树走：否则评价器量的是主目录（未改造），
+      // 工作树里改得再对也判不过——P12。但评价脚本仍从项目主目录发现（工作树里没有 .selfgraft）。
+      const result = runAll(view, worktree || dir, outDir, { evalSourceDir: dir });
+      const cmp = compareBaseline(result, readJson(baselinePath(dir)));
 
-  const record = { ...result, round: n, worktree, inPlace: !worktree, compare: cmp };
-  writeJson(path.join(roundDir(root, n), 'result.json'), record);
+      // 改造轮次在 judge 时再采一次 diff：允许「先 graft 占位、后改代码」的顺序
+      if (worktree) {
+        try {
+          const diff = worktreeChanges(worktree).map((e) => ({
+            kind: e.kind, rel: e.rel, from: e.from || undefined,
+          }));
+          round.graft = {
+            ...(round.graft || {}),
+            worktree,
+            mode: round.graft?.mode || 'worktree',
+            files: diff.map((d) => d.rel),
+            diff,
+            diffCount: diff.length,
+            diffAt: nowIso(),
+          };
+        } catch (e) {
+          console.log(`${C.yellow}! judge 采 diff 失败：${e.message}${C.reset}`);
+        }
+      }
 
-  round.status = 'evaluated';
-  round.result = {
-    pass: result.pass,
-    conclusive: result.conclusive,
-    envErrors: result.envErrors,
-    gates: result.gates.map((g) => ({ name: g.name, pass: g.pass !== false })),
-    metrics: result.metrics,
-    at: result.at,
-    inPlace: !worktree,
-    artifacts: result.artifacts.length,
-  };
-  saveRound(root, round);
+      const record = { ...result, round: n, worktree, inPlace: !worktree, compare: cmp };
+      writeJson(path.join(roundDir(root, n), 'result.json'), record);
 
-  console.log(`${C.bold}judge round ${n}${C.reset}  ${project.name} ← ${round.card}${C.dim}${worktree ? ' @ ' + rel(worktree, root) : ' (in-place)'}${C.reset}\n`);
-  printEval(result, cmp);
-  console.log('');
-  const ok = result.pass && result.conclusive;
-  if (!result.conclusive) {
-    console.log(`${C.yellow}⚠ 结论不可用：${result.envErrors} 个评价器是环境错误（exit 2），跑不起来的闸门不能算通过。${C.reset}`);
-    console.log(`${C.dim}先修环境（缺依赖/缺配置），再 judge 一次。${C.reset}`);
-  } else if (result.pass) {
-    console.log(`${C.green}✓ 通过，可裁决：selfgraft decide ${n} keep --note "…"${C.reset}`);
-  } else {
-    console.log(`${C.red}✗ 未通过，建议：selfgraft decide ${n} revert --note "…"${C.reset}`);
+      round.status = 'evaluated';
+      round.result = {
+        pass: result.pass,
+        conclusive: result.conclusive,
+        envErrors: result.envErrors,
+        gates: result.gates.map((g) => ({ name: g.name, pass: g.pass !== false })),
+        metrics: result.metrics,
+        at: result.at,
+        inPlace: !worktree,
+        artifacts: result.artifacts.length,
+      };
+      saveRound(root, round);
+
+      console.log(`${C.bold}judge round ${n}${C.reset}  ${project.name} ← ${round.card}${C.dim}${worktree ? ' @ ' + rel(worktree, root) : ' (in-place)'}${C.reset}\n`);
+      printEval(result, cmp);
+      console.log('');
+      const ok = result.pass && result.conclusive;
+      if (!result.conclusive) {
+        console.log(`${C.yellow}${t('judgeInconclusive', result.envErrors)}${C.reset}`);
+      } else if (result.pass) {
+        console.log(`${C.green}${t('judgePass', n)}${C.reset}`);
+      } else {
+        console.log(`${C.red}${t('judgeFail', n)}${C.reset}`);
+      }
+      auditRun(root, 'judge', { round: n, pass: ok, envErrors: result.envErrors, inPlace: !worktree });
+      return result.evaluatorCount === 0 ? 2 : (ok ? 0 : 1);
+    }, { cmd: 'judge' });
+  } catch (e) {
+    die(e.message);
   }
-  auditRun(root, 'judge', { round: n, pass: ok, envErrors: result.envErrors, inPlace: !worktree });
-  return result.evaluatorCount === 0 ? 2 : (ok ? 0 : 1);
 }
 
 function cmdDecide(parsed, root) {
   const n = Number(parsed.pos[0] || parsed.opts.round);
   const verdict = String(parsed.pos[1] || parsed.opts.verdict || '').toLowerCase();
-  if (!Number.isInteger(n) || n <= 0) die('缺少轮次编号：selfgraft decide <N> keep|revert');
+  if (!Number.isInteger(n) || n <= 0) die('缺少轮次编号：selfgraft decide <N> keep|revert|abandon');
   if (!['keep', 'revert', 'abandon'].includes(verdict)) die('裁决只能是 keep / revert / abandon');
 
   const round = readRound(root, n);
-  if (round.status !== 'evaluated') die(`round ${n} 当前状态是 ${round.status}，只有 evaluated 才能裁决`);
+  const note = parsed.opts.note || '';
+
+  // draft / grafted 允许直接 abandon（误开的轮次不必先 judge）
+  if (round.status === 'draft' || round.status === 'grafted') {
+    if (verdict !== 'abandon') {
+      die(`round ${n} 还是 ${round.status}，只能 abandon；要 keep/revert 请先 judge 到 evaluated`);
+    }
+    const fromStatus = round.status;
+    round.status = 'abandoned';
+    round.decision = { verdict: 'abandon', note, at: nowIso(), fromStatus };
+    saveRound(root, round);
+    const line = `round ${String(n).padStart(3, '0')} · ${round.card || '-'} → ${round.host} · abandon${note ? ` · ${note}` : ''}`;
+    appendDecision(root, line);
+    appendLesson(root, line);
+    writeText(path.join(roundDir(root, n), 'decision.md'), [
+      `# Round ${n} — abandon`,
+      '',
+      `- 卡片：${round.card || '-'}`,
+      `- 宿主：${round.host}`,
+      `- 供体：${round.donor || '-'}`,
+      `- 假设：${round.hypothesis || '-'}`,
+      `- 裁决：**abandon**（自 ${fromStatus}，未 evaluate）`,
+      `- 理由：${note || '（没写）'}`,
+      `- 时间：${nowIso()}`,
+      '',
+    ].join('\n'));
+    console.log(`${C.green}✓ round ${n} → abandoned${C.reset}  ${C.dim}（未评价，自 ${fromStatus}）${C.reset}`);
+    console.log(`${C.dim}教训与裁决已写入 .selfgraft/lessons.md / decisions.md${C.reset}`);
+    auditRun(root, 'decide', { round: n, verdict: 'abandon', note, fromStatus });
+    return 0;
+  }
+
+  if (round.status !== 'evaluated') {
+    die(`round ${n} 当前状态是 ${round.status}，只有 evaluated 才能裁决（draft/grafted 仅可 abandon）`);
+  }
 
   const { project, dir } = mustResolve(round.host, root);
   const result = readJson(path.join(roundDir(root, n), 'result.json'));
@@ -632,7 +798,6 @@ function cmdDecide(parsed, root) {
     console.log(`${C.yellow}! 这一轮是 in-place 评价，没有独立工作树：baseline 会更新，但你无法用 git 回滚${C.reset}`);
   }
 
-  const note = parsed.opts.note || '';
   if (verdict === 'keep') {
     const bl = {
       schema: 1,
@@ -692,14 +857,83 @@ function cmdDecide(parsed, root) {
  * 闭环的最后一步：把 accepted 轮次的工作树改动合回项目。
  * 不信任旧结论：合完在项目目录上重跑评价器，闸门过不去就整体还原。
  */
+/** 从 resume 记录 + 备份目录重建 restoreBackup 所需的 manifest */
+function manifestFromResume(resume, backupDirAbs) {
+  if (Array.isArray(resume.manifest) && resume.manifest.length) return resume.manifest;
+  const out = [];
+  const seen = new Set();
+  for (const rel of resume.applied || []) {
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    out.push({ rel, existed: exists(path.join(backupDirAbs, rel)) });
+  }
+  for (const rel of resume.deleted || []) {
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    out.push({ rel, existed: true });
+  }
+  return out;
+}
+
 function cmdResume(parsed, root) {
   const n = Number(parsed.pos[0] || parsed.opts.round);
-  if (!Number.isInteger(n) || n <= 0) die('用法：selfgraft resume <轮次> [--from <工作树>] [--dry-run] [--keep-worktree]');
+  if (!Number.isInteger(n) || n <= 0) {
+    die('用法：selfgraft resume <轮次> [--from <工作树>] [--dry-run] [--keep-worktree]\n       selfgraft resume <轮次> --undo');
+  }
   const round = readRound(root, n);
+
+  // —— undo：按备份把合回去的改动撤掉 ——
+  if (parsed.flags.undo) {
+    if (!round.resume || !round.resume.at) die(`round ${n} 还没有 resume 过，没什么可 undo`);
+    if (round.resume.undone) die(`round ${n} 已经 undo 过（${round.resume.undone.at}）`);
+    const { project, dir } = mustResolve(round.host, root);
+    const backupRel = round.resume.backup;
+    if (!backupRel) die(`round ${n} 的 resume 记录里没有 backup 路径`);
+    const backupDir = path.resolve(root, backupRel);
+    if (!isDir(backupDir)) die(`找不到备份目录：${backupDir}`);
+    const manifest = manifestFromResume(round.resume, backupDir);
+    if (!manifest.length) die(`round ${n} 没有可还原的清单（applied/deleted/manifest 皆空）`);
+
+    if (parsed.flags['dry-run']) {
+      console.log(`${C.bold}resume --undo round ${n}${C.reset}  ${C.dim}（dry-run）${C.reset}`);
+      console.log(table(['动作', '路径'], manifest.map((m) => [
+        m.existed ? '还原备份' : '删除（当时新建）',
+        m.rel,
+      ])));
+      return 0;
+    }
+
+    restoreBackup(dir, backupDir, manifest);
+    if (round.resume.baselineBefore) {
+      writeJson(baselinePath(dir), round.resume.baselineBefore);
+    }
+    round.resume.undone = {
+      at: nowIso(),
+      restored: manifest.filter((m) => m.existed).map((m) => m.rel),
+      removed: manifest.filter((m) => !m.existed).map((m) => m.rel),
+    };
+    round.resume.verified = false;
+    saveRound(root, round);
+    appendLesson(root, `round ${String(n).padStart(3, '0')} · resume --undo · 撤回合回 ${project.id}（${manifest.length} 项）`);
+    auditRun(root, 'resume-undo', { round: n, items: manifest.length });
+    console.log(`${C.green}✓ round ${n} resume 已撤回${C.reset}  ${project.id}`);
+    console.log(table(['动作', '路径'], [
+      ...round.resume.undone.restored.map((f) => [`${C.green}还原${C.reset}`, f]),
+      ...round.resume.undone.removed.map((f) => [`${C.red}删除${C.reset}`, f]),
+    ]));
+    console.log(`${C.dim}轮次仍是 accepted；要重新合回需先清掉 round.resume（或新开一轮）。备份仍留在 ${backupRel}${C.reset}`);
+    return 0;
+  }
+
   if (round.status !== 'accepted') {
     die(`round ${n} 的状态是 ${round.status}；只有 accepted 的轮次可以 resume（先 decide ${n} keep）`);
   }
-  if (round.resume) die(`round ${n} 已经 resume 过（${round.resume.at}），不重复合并`);
+  if (round.resume && !round.resume.undone) {
+    die(`round ${n} 已经 resume 过（${round.resume.at}），不重复合并；要撤回用 resume ${n} --undo`);
+  }
+  if (round.resume?.undone) {
+    die(`round ${n} 已 undo 过；请新开一轮再 graft，而不是对同一份旧工作树再 resume`);
+  }
 
   const { project, dir } = mustResolve(round.host, root);
   const result = readJson(path.join(roundDir(root, n), 'result.json'));
@@ -714,6 +948,7 @@ function cmdResume(parsed, root) {
   const dry = Boolean(parsed.flags['dry-run']);
   const base = path.join(centralDir(root), 'resumes', String(n).padStart(3, '0'));
   const backupDir = path.join(base, 'backup');
+  const baselineBefore = readJson(baselinePath(dir));
 
   let merged;
   try {
@@ -737,10 +972,10 @@ function cmdResume(parsed, root) {
   }
 
   // 复核：工作树里的结论是上一轮的证据，不是这一轮的保证——在项目目录上重跑一遍闸门。
-  const view = { ...project, root: dir, target: project.target };
+  const view = { ...project, root: dir, target: resolveTarget(project, dir) };
   console.log(`\n${C.dim}复核：在项目目录上重跑评价器（闸门要能重复通过，才算真的合回去了）…${C.reset}`);
   const verify = runAll(view, dir, path.join(base, 'eval'), { evalSourceDir: dir });
-  printEval(verify, compareBaseline(verify, readJson(baselinePath(dir))));
+  printEval(verify, compareBaseline(verify, baselineBefore));
 
   const wasPassing = new Set((result.gates || []).filter((g) => g.pass !== false).map((g) => g.name || g.evaluator));
   const regressed = verify.gates.filter((g) => g.pass === false && wasPassing.has(g.name || g.evaluator));
@@ -776,6 +1011,8 @@ function cmdResume(parsed, root) {
     applied: merged.applied,
     deleted: merged.deleted,
     skipped: merged.skipped,
+    manifest: merged.manifest,
+    baselineBefore: baselineBefore || null,
     verified: true,
     metrics: verify.metrics,
   };
@@ -793,7 +1030,7 @@ function cmdResume(parsed, root) {
   auditRun(root, 'resume', { round: n, applied: merged.applied.length, deleted: merged.deleted.length, from: wt });
 
   console.log(`\n${C.green}✓ round ${n} 已合回 ${project.id}：${merged.applied.length} 写 / ${merged.deleted.length} 删${C.reset}`);
-  console.log(`${C.dim}baseline 已按复核结果刷新；这一轮的记录、工作树与备份都在 .selfgraft/resumes/${String(n).padStart(3, '0')}/${C.reset}`);
+  console.log(`${C.dim}baseline 已按复核结果刷新；要撤回：selfgraft resume ${n} --undo；备份在 .selfgraft/resumes/${String(n).padStart(3, '0')}/${C.reset}`);
   return 0;
 }
 
@@ -868,6 +1105,162 @@ function cmdOps(parsed) {
   console.log(table(['id', '名字', '层', '典型 diff', '风险'], ops.map((o) => [o.id, o.title, o.layer, o.typicalDiff, o.risk])));
   console.log(`\n${C.dim}算子决定「允许改什么形状」。新算子要新文件，别改老的。${C.reset}`);
   return 0;
+}
+
+/* ---------------------------------------------------------------- 外部供体 */
+
+function cmdDonor(parsed, root) {
+  const sub = parsed.pos[0];
+  if (!sub || sub === 'list') {
+    const reg = loadDonorRegistry(root);
+    if (parsed.flags.json) {
+      console.log(JSON.stringify(reg, null, 2));
+      return 0;
+    }
+    if (!reg.donors.length) {
+      console.log(`${C.dim}还没有外部供体。登记：selfgraft donor add --id <id> --url <git> --license mit${C.reset}`);
+      return 0;
+    }
+    console.log(`${C.bold}外部供体${C.reset}  ${C.dim}${reg.donors.length} 个 · ${donorRegistryPath(root)}${C.reset}\n`);
+    console.log(table(
+      ['id', 'license', 'mode', '来源', '缓存'],
+      reg.donors.map((d) => [
+        d.id,
+        d.license,
+        d.mode,
+        d.url || d.path || '-',
+        d.cache?.dir || '-',
+      ]),
+    ));
+    console.log(`\n${C.dim}产出是机制卡，不是整库拷贝。未知/GPL 系 → idea-only。无 --auto。${C.reset}`);
+    return 0;
+  }
+
+  if (sub === 'add') {
+    const id = parsed.opts.id;
+    const url = parsed.opts.url;
+    const mirrorPath = parsed.opts.path;
+    const license = parsed.opts.license;
+    const note = parsed.opts.note || '';
+    try {
+      const { entry, policy } = registerDonor(root, {
+        id,
+        url,
+        mirrorPath,
+        license,
+        note,
+        fetch: Boolean(parsed.flags.fetch),
+        force: Boolean(parsed.flags.force),
+      });
+      console.log(`${C.green}✓ 已登记外部供体${C.reset} ${entry.id}`);
+      console.log(table(['字段', '值'], [
+        ['license', entry.license],
+        ['mode', `${entry.mode}（出卡许可 → ${entry.cardLicense}）`],
+        ['策略', policy.reason],
+        ['url', entry.url || '-'],
+        ['path', entry.path || '-'],
+        ['cache', entry.cache?.dir || '-'],
+      ]));
+      console.log(`\n${C.dim}下一步：selfgraft donor card --donor ${entry.id} --id t-… --title "…"${C.reset}`);
+      auditRun(root, 'donor.add', { id: entry.id, license: entry.license, mode: entry.mode, fetch: Boolean(parsed.flags.fetch) });
+      return 0;
+    } catch (e) {
+      die(e.message);
+    }
+  }
+
+  if (sub === 'fetch') {
+    const id = parsed.pos[1] || parsed.opts.id;
+    const donor = findDonor(root, id);
+    if (!donor) die(`未登记供体：${id}`);
+    if (!donor.url) die(`供体 ${id} 没有 url，无法 fetch`);
+    try {
+      const cache = shallowFetchDonor(root, id, donor.url);
+      const reg = loadDonorRegistry(root);
+      const i = reg.donors.findIndex((d) => d.id === id);
+      reg.donors[i] = { ...reg.donors[i], cache, updatedAt: nowIso() };
+      saveDonorRegistry(root, reg);
+      console.log(`${C.green}✓ 已浅克隆${C.reset} ${cache.dir}  （约 ${cache.files} 个文件）`);
+      auditRun(root, 'donor.fetch', { id, files: cache.files });
+      return 0;
+    } catch (e) {
+      die(e.message);
+    }
+  }
+
+  if (sub === 'show') {
+    const id = parsed.pos[1] || parsed.opts.id;
+    const donor = findDonor(root, id);
+    if (!donor) die(`未登记供体：${id}`);
+    const resolved = resolveDonorPath(root, donor);
+    if (parsed.flags.json) {
+      console.log(JSON.stringify({ ...donor, resolvedPath: resolved }, null, 2));
+      return 0;
+    }
+    console.log(table(['字段', '值'], Object.entries({
+      id: donor.id,
+      license: donor.license,
+      mode: donor.mode,
+      cardLicense: donor.cardLicense,
+      url: donor.url || '-',
+      path: donor.path || '-',
+      cache: donor.cache?.dir || '-',
+      resolved: resolved ? rel(resolved, root) : '-',
+      note: donor.note || '-',
+      policy: donor.policyReason || '-',
+    })));
+    return 0;
+  }
+
+  if (sub === 'card') {
+    const d = findDonor(root, parsed.opts.donor);
+    if (!d) die('用法：selfgraft donor card --donor <供体id> --id t-xxx --title "…" [--op op.xxx]');
+    const cid = parsed.opts.id || parsed.opts['card-id'];
+    if (!cid) die('需要卡片 --id t-xxx');
+    try {
+      const { card, policy } = draftCardFromDonor(d, {
+        id: cid,
+        title: parsed.opts.title,
+        op: parsed.opts.op || 'op.regression-harness',
+        problem: parsed.opts.problem,
+        mechanism: parsed.opts.mechanism,
+        skeleton: parsed.opts.skeleton || '',
+        donorMetric: parsed.opts.metric,
+        round: Number(parsed.opts.round || 0),
+      });
+      if (parsed.flags['idea-only'] || policy.mode === 'idea-only') {
+        card.license = 'idea-only';
+        card.skeleton = '';
+      }
+      const out = parsed.opts.out || path.join(HOME, 'cards', `${card.id}.md`);
+      if (exists(out) && !parsed.flags.force) die(`已存在 ${out}；覆盖加 --force`);
+      writeText(out, renderCardMarkdown(card));
+      const ops = loadOpsLib().ops || [];
+      const schema = readJson(path.join(SCHEMAS, 'card.schema.json'));
+      const res = validateCard(card, { ops, schema });
+      if (!res.ok) {
+        console.log(`${C.yellow}! 已写入但校验未过${C.reset} ${out}`);
+        for (const e of res.errors) console.log(`  - ${e}`);
+        return 1;
+      }
+      console.log(`${C.green}✓ 已从外部供体抽卡${C.reset} ${card.id}  «${card.title}»`);
+      console.log(table(['字段', '值'], [
+        ['donor', d.id],
+        ['license', card.license],
+        ['mode', policy.mode],
+        ['op', card.op],
+        ['骨架', card.skeleton?.trim() ? `${res.skeletonLines} 行` : '（空 / idea-only）'],
+        ['文件', rel(out, HOME)],
+      ]));
+      console.log(`\n${C.dim}校验：selfgraft card validate ${out}${C.reset}`);
+      auditRun(root, 'donor.card', { donor: d.id, card: card.id, license: card.license });
+      return 0;
+    } catch (e) {
+      die(e.message);
+    }
+  }
+
+  die('donor 子命令：list | add | show | fetch | card');
 }
 
 /* ---------------------------------------------------------------- 报告 / 日志 */
@@ -970,43 +1363,53 @@ function cmdLog(parsed, root) {
 
 /* ---------------------------------------------------------------- help */
 
+function cmdMigrate(parsed, root) {
+  if (parsed.flags.plan || parsed.flags.dry || parsed.flags['dry-run']) {
+    const plan = planMigrate(root);
+    console.log(`${C.bold}migrate 预览${C.reset}  ${root}`);
+    console.log(table(['范围', '动作'], [
+      ['中央目录', plan.central],
+      ...plan.projects.map((p) => [`项目 ${p.id}`, p.action]),
+    ]));
+    console.log(`${C.dim}真正执行：selfgraft migrate --root <工作区> [--force]${C.reset}`);
+    return 0;
+  }
+  const force = Boolean(parsed.flags.force);
+  const result = migrateWorkspace(root, { force });
+  const rows = [
+    ['中央', result.central?.action || '-', result.central?.detail || result.central?.archive || ''],
+  ];
+  for (const p of result.projects) {
+    rows.push([p.project, p.action, p.detail || (p.rewritten?.length ? `改写 ${p.rewritten.length} 文件` : '')]);
+  }
+  console.log(`${C.bold}migrate${C.reset}  ${root}${force ? '  --force' : ''}`);
+  console.log(table(['对象', '动作', '备注'], rows));
+  if (result.centralRewritten?.length) {
+    console.log(`${C.dim}中央文本改写 ${result.centralRewritten.length} 个文件（SELFLOOP_→SELFGRAFT_ / .selfloop→.selfgraft）${C.reset}`);
+  }
+  const blocked = [result.central, ...result.projects].filter((x) => x?.action === 'conflict');
+  if (blocked.length) {
+    console.log(`${C.yellow}! ${blocked.length} 处冲突：加 --force 合并（不覆盖已有文件），或先手工处理${C.reset}`);
+    return 2;
+  }
+  auditRun(root, 'migrate', {
+    force,
+    central: result.central?.action,
+    projects: result.projects.map((p) => ({ id: p.project, action: p.action })),
+  });
+  console.log(`${C.green}✓ 迁移完成${C.reset}  下一步：selfgraft init && selfgraft report`);
+  return 0;
+}
+
 function usage() {
-  console.log(`SelfGraft v${VERSION} —— 跨项目自迭代工作台
-用法：selfgraft <命令> [参数]
-
-  init   [--root <工作区>] [--json]             只读扫描全部目录，产出 index.json / scan.md
-  adopt  <目录> [--id <id>] [--license <l>] [--target <文件>] [--init-git] [--force]
-                                               给项目建 .selfgraft（画像 / 身份 / 评价脚本）
-  doctor <项目> [--with-build] [--skip-build]        复核 level：跑全部评价（构建默认跳过，会写产物）
-  eval   <项目> [--save-baseline] [--json]     只跑评价，可选更新 baseline
-  round  new --host <项目> --card <卡片> [--donor <项目>] [--hypothesis "…"]
-                                               开一轮（写 round.json + brief.md）
-  worktree <项目> [--dir <路径>] [--round <N>] [--force] [--remove]
-                                               从当前工作区（含未提交改动）建可回滚工作树
-  graft  --round <N> [--worktree <目录>] [--force]  执行这一轮的移植
-                                               给了 --worktree 走改造模式；否则 op.regression-harness /
-                                               op.type-contract 可自动装评价器
-  judge  --round <N> [--worktree <目录>]       评价这一轮，写 result.json
-  decide <N> keep|revert|abandon [--note "…"]  裁决：keep 会更新 baseline 并记教训
-  resume <N> [--from <工作树>] [--dry-run] [--keep-worktree]
-                                               把 accepted 轮次的工作树改动合回项目，
-                                               合完重跑评价器复核，不过就整体还原
-  card   validate <文件> | new --id <id> ... | list   机制卡片
-  ops    list                                  算子库
-  report                                       工作区总览（level / 轮次 / 教训）
-  drop   <项目> [--force]                     退出循环（只标记，不删任何文件）
-  log    "一句话" [--kind try|dead-end|note]    往审计日志追加一条过程记录
-
-约定：
-  - 项目 = 有 .selfgraft/project.json 的目录；其余目录只能被 init 只读扫描。
-  - 评价脚本 = .selfgraft/evals/*.mjs；exit 0 pass / 1 fail / 2 环境错误。
-  - 只有 L2+ 的项目才允许进自动循环；L1 的第一件事是补评价，不是改代码。`);
+  console.log(usageText(VERSION));
 }
 
 /* ---------------------------------------------------------------- main */
 
 function main(argv) {
   const parsed = parseArgs(argv);
+  resolveLang(parsed);
   const cmd = parsed.pos.shift();
   const root = home(parsed);
 
@@ -1018,6 +1421,7 @@ function main(argv) {
   switch (cmd) {
     case 'init': return cmdInit(parsed, root);
     case 'adopt': return cmdAdopt(parsed, root);
+    case 'migrate': return cmdMigrate(parsed, root);
     case 'doctor': return cmdDoctor(parsed, root);
     case 'eval': return cmdEval(parsed, root);
     case 'round': return cmdRound(parsed, root);
@@ -1028,11 +1432,12 @@ function main(argv) {
     case 'drop': return cmdDrop(parsed, root);
     case 'worktree': return cmdWorktree(parsed, root);
     case 'card': return cmdCard(parsed);
+    case 'donor': return cmdDonor(parsed, root);
     case 'ops': return cmdOps(parsed);
     case 'report': return cmdReport(parsed, root);
     case 'log': return cmdLog(parsed, root);
     default:
-      console.error(`未知命令 ${cmd}\n`);
+      console.error(t('unknownCmd', cmd));
       usage();
       return 2;
   }

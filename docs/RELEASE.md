@@ -94,3 +94,7 @@ npx selfgraft doctor some-project
 ```
 Copyright (c) 2026 SelfGraft contributors
 ```
+
+## 8. 路线图旁注（发布文案勿夸大）
+
+发版说明 / About 简介只写**已实现**能力。终局「市面优秀作品供体池」与外部登记仍是计划（见 [DEVELOPMENT.md §6](../DEVELOPMENT.md)、D25），当前产品边界是本地试点闭环；不要把未实现的外部供体或知识库对接写成已发版功能。

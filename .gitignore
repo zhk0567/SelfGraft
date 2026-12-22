@@ -6,3 +6,6 @@ Thumbs.db
 # scratch state produced by the README quick start
 examples/.selfgraft/
 examples/demo-site/.selfgraft/
+
+# local dogfood profile (contains machine-local root paths); loop memory stays in workspace central .selfgraft/
+.selfgraft/
